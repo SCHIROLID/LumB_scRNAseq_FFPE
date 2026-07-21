@@ -1,0 +1,310 @@
+---
+title: "snRNA -import e quality"
+output: html_document
+date: "2025-05-30"
+---
+
+#set directory
+```{r}
+setwd("/Users/...")
+```
+
+#install packages
+```{r, include=F, echo=FALSE, message=FALSE}
+BiocManager::install("Seurat")
+BiocManager::install("SingleR")
+BiocManager::install("muscat")
+BiocManager::install("scDblFinder")
+BiocManager::install("patchwork")
+```
+
+#library
+```{r, include=T, message = FALSE}
+library(Seurat)
+library(dplyr)
+library(ggplot2)
+library(DoubletFinder)
+library(SingleCellExperiment)
+library(scDblFinder)
+library(patchwork)
+```
+
+#import file create Seurat obj
+```{r}
+directory<- "/Users/..." 
+dir_list <- list.dirs(directory, full.names = TRUE, recursive = FALSE)
+
+#List Seurat objects
+seurat_list <- list()
+# Read 10X data and create seurat object
+for (dir in dir_list) {
+    data <- Read10X(data.dir = dir)
+    seurat_obj <- CreateSeuratObject(counts = data, project = "scRNA", min.cells = 0, min.features = 200)
+    seurat_list[[dir]] <- seurat_obj}
+
+print(seurat_list)
+
+#CELL CALLING QUALITY
+#A 10531
+#B 8763
+#C 8967
+#D 7127
+```
+#QC and selecting cells for further analysis
+```{r}
+for (i in seq_along(seurat_list)) {
+  seurat_list[[i]][["percent.mt"]] <- PercentageFeatureSet(seurat_list[[i]], pattern = "^MT-")
+}
+## Visualize QC metrics as a violin plot
+for (i in seq_along(seurat_list)) {
+  seurat_obj <- seurat_list[[i]]
+  plot <- VlnPlot(seurat_obj, features = c("nFeature_RNA", "nCount_RNA","percent.mt" ))
+  print(plot)
+}
+
+## Visualize QC metrics as a scatterplot
+for (i in seq_along(seurat_list)) {
+  seurat_obj <- seurat_list[[i]]
+  plot1 <- FeatureScatter(seurat_obj, feature1 = "nCount_RNA", feature2 = "percent.mt")
+  plot2 <- FeatureScatter(seurat_obj, feature1 = "nCount_RNA", feature2 = "nFeature_RNA")
+  print(plot1 + plot2)
+}
+```
+
+```{r}
+# Quality Control
+qcdata<- function(seurat_obj) {
+    seurat_obj <- subset(seurat_obj, subset = nFeature_RNA > 200 & nFeature_RNA < 5000 & percent.mt < 3 & nCount_RNA > 500 & nCount_RNA < 25000)
+    # Normalization
+    seurat_obj <- NormalizeData(seurat_obj, normalization.method = "LogNormalize", scale.factor = 10000)
+    seurat_obj <- FindVariableFeatures(seurat_obj, selection.method = "vst", nfeatures = 3000)
+    return(seurat_obj)}
+
+analysis_seurat_list <- list()
+
+for (i in seq_along(seurat_list)) {
+    seurat_obj <- seurat_list[[i]]
+    analysis_seurat_list[[i]] <- qcdata(seurat_obj)}
+
+print(analysis_seurat_list)
+
+
+# AFTER FILTER
+## Visualize QC metrics as a violin plot
+for (i in seq_along(analysis_seurat_list)) {
+  seurat_obj <- analysis_seurat_list[[i]]
+  plot <- VlnPlot(seurat_obj, features = c("nFeature_RNA", "nCount_RNA", "percent.mt"), ncol = 3)
+  print(plot)
+}
+
+
+## Visualize QC metrics as a scatterplot
+for (i in seq_along(analysis_seurat_list)) {
+  seurat_obj <- analysis_seurat_list[[i]]
+  plot1 <- FeatureScatter(seurat_obj, feature1 = "nCount_RNA", feature2 = "percent.mt")
+  plot2 <- FeatureScatter(seurat_obj, feature1 = "nCount_RNA", feature2 = "nFeature_RNA")
+  print(plot1 + plot2)
+}
+
+
+analysis_seurat_list
+#save(analysis_seurat_list, file="BREAST_analysis_seurat_list.RData")
+```
+
+# Analysis dimensionality reduction 
+```{r, echo=T, include=F, message=FALSE}
+#load("BREAST_analysis_seurat_list.RData")
+set.seed(100000)
+
+perform_analysis <- function(seurat_obj) {
+    seurat_obj <- ScaleData(seurat_obj, vars.to.regress = "percent.mt") #Scaling the data
+    seurat_obj <- RunPCA(seurat_obj, features = VariableFeatures(object = seurat_obj)) 
+    return(seurat_obj)}
+
+# filter Seurat objects
+filter_seurat_list <- list()
+
+for (i in seq_along(analysis_seurat_list)) {
+    seurat_obj <- analysis_seurat_list[[i]]
+    filter_seurat_list[[i]] <- perform_analysis(seurat_obj)}
+
+print(filter_seurat_list)
+
+#Determine the dimensionality of the dataset
+elbow_plots <- list()
+
+for (i in seq_along(filter_seurat_list)) {
+  seurat_obj <- filter_seurat_list[[i]]
+    elbow_plot <- ElbowPlot(seurat_obj)
+    elbow_plots[[i]] <- elbow_plot
+    print(elbow_plot)
+} 
+
+#save(filter_seurat_list, file="BREAST_filter_seurat_list.RData")
+
+perform_analysis <- function(seurat_obj) {
+    seurat_obj <- FindNeighbors(seurat_obj, dims = 1:6)
+    seurat_obj <- FindClusters(seurat_obj, resolution = 0.8) 
+    seurat_obj <- RunUMAP(seurat_obj, dims = 1:6) #UMAP
+    return(seurat_obj)}
+
+filter_seurat_list2 <- list()
+
+for (i in seq_along(filter_seurat_list)) {
+    seurat_obj <- filter_seurat_list[[i]]
+    filter_seurat_list2[[i]] <- perform_analysis(seurat_obj)}
+
+print(filter_seurat_list2)
+```
+
+# Seurat object - plot UMAP
+```{r, fig.height=10, fig.width=12,}
+#load("BREAST_filter_seurat_list.RData")
+
+for (i in seq_along(filter_seurat_list2)) {
+  seurat_obj <- filter_seurat_list2[[i]] 
+    plot <- DimPlot(seurat_obj, reduction = "umap", label = TRUE, pt.size = 2, repel = TRUE) +
+    ggtitle(paste("UMAP for Seurat Object", i))
+  
+  print(plot)
+}
+```
+
+#doubletFinder
+```{r}
+run_doubletfinder <- function(seurat_obj, PCs = 1:10, doublet.rate = 0.075) {
+  # Sweep parameters to find optimal pK
+  sweep.res <- paramSweep(seurat_obj, PCs = PCs, sct = FALSE)
+  sweep.stats <- summarizeSweep(sweep.res, GT = FALSE)
+  bcmvn <- find.pK(sweep.stats)
+  optimal_pK <- as.numeric(as.character(bcmvn[which.max(bcmvn$BCmetric), "pK"]))
+  
+  # Estimate expected doublets
+  nCells <- ncol(seurat_obj)
+  homotypic.prop <- modelHomotypic(seurat_obj$seurat_clusters)
+  nExp <- round(doublet.rate * nCells)
+  nExp.adj <- round(nExp * (1 - homotypic.prop))
+
+  # Run DoubletFinder
+  seurat_obj <- doubletFinder(seurat_obj,
+                              PCs = PCs,
+                              pN = 0.1,
+                              pK = optimal_pK,
+                              nExp = nExp.adj,
+                              reuse.pANN = FALSE,
+                              sct = FALSE)
+
+  df_col <- grep("^DF.classifications_", colnames(seurat_obj@meta.data), value = TRUE)
+  seurat_obj@meta.data$DF.classifications <- seurat_obj@meta.data[[df_col[1]]]
+  
+  return(seurat_obj)
+}
+
+filtered_seurat_list <- lapply(filter_seurat_list2, run_doubletfinder)
+
+names(filtered_seurat_list) <- names(filter_seurat_list2)
+```
+
+
+```{r, echo=F, eval=F, include=F, message=FALSE}
+for (i in 1:length(filtered_seurat_list)) {
+  meta_data <- filtered_seurat_list[[i]]@meta.data
+    col_to_rename <- grep("^pANN_0.1_0.", colnames(meta_data), value = TRUE)
+  for (col in col_to_rename) {
+    colnames(meta_data)[colnames(meta_data) == col] <- "pANN"
+  }
+  filtered_seurat_list[[i]]@meta.data <- meta_data
+}
+
+
+for (i in 1:length(filtered_seurat_list)) {
+  meta_data <- filtered_seurat_list[[i]]@meta.data
+    col_to_rename <- grep("^DF.classifications_0.1_3.", colnames(meta_data), value = TRUE)
+  for (col in col_to_rename) {
+    colnames(meta_data)[colnames(meta_data) == col] <- "DF.classifications"
+  }
+  filtered_seurat_list[[i]]@meta.data <- meta_data
+}
+
+#save(filtered_seurat_list, file = "BREAST_filtered_seurat_list.RData")
+```
+
+```{r, fig.height=10, fig.width=12, echo=T, include=T, message=FALSE}
+#load("BREAST_filtered_seurat_list.RData")
+
+for (i in seq_along(filtered_seurat_list)) {
+  seurat_obj <- filtered_seurat_list[[i]]
+  df_col <- grep("^DF.classifications", colnames(seurat_obj@meta.data), value = TRUE)
+  if (length(df_col) == 1 && df_col != "DF.classifications") {
+    seurat_obj@meta.data[["DF.classifications"]] <- seurat_obj@meta.data[[df_col]]
+    seurat_obj@meta.data[[df_col]] <- NULL
+  }
+  filtered_seurat_list[[i]] <- seurat_obj}
+
+
+plot_list_doublets <- list()
+
+for (i in seq_along(filtered_seurat_list)) {
+  seurat_obj <- filtered_seurat_list[[i]]
+  plot <- DimPlot(
+    seurat_obj,
+    reduction = "umap",
+    group.by = "DF.classifications",
+    label = F,
+    pt.size = 0.5) + ggtitle(paste("Singlet vs Doublet", i))
+  
+  plot_list_doublets[[i]] <- plot}
+
+combined_plot_doublet <- wrap_plots(plot_list_doublets, ncol = 2)
+print(combined_plot_doublet)
+```
+
+#remove Doublets
+```{r, echo=T, include=F, message=FALSE}
+
+for (i in 1:length(filtered_seurat_list)) {
+    print(paste("Sample:", i))
+    print(table(filtered_seurat_list[[i]]$DF.classifications))
+    DimPlot(filtered_seurat_list[[i]], group.by = "DF.classifications", reduction = "umap")
+}
+
+# filter out "Singlet" cells and exclude samples without "Singlets"
+filter_singlets <- function(seurat_obj) {
+    # Find cells classified as "Singlet"
+    singlets_only <- seurat_obj@meta.data$DF.classifications == "Singlet"
+      seurat_obj_singlets <- subset(seurat_obj, cells = rownames(seurat_obj@meta.data)[singlets_only])
+      return(seurat_obj_singlets)
+}
+
+filtered_seurat_list_singlets <- lapply(filtered_seurat_list, filter_singlets)
+
+
+singlet_counts <- sapply(filtered_seurat_list_singlets, function(seurat_obj) {
+  sum(seurat_obj$DF.classifications == "Singlet")
+})
+
+seurat_list_singlets_filtered <- filtered_seurat_list_singlets[singlet_counts >= 700]
+
+print(length(seurat_list_singlets_filtered))
+
+sample_name <- c("A", "B", "C", "D")
+names(filtered_seurat_list) <- sample_name
+
+for (i in seq_along(filtered_seurat_list)) {
+  seurat_obj <- filtered_seurat_list[[i]]
+  sample_name <- names(filtered_seurat_list)[i]
+  
+  doublet_counts <- table(seurat_obj$DF.classifications)
+  
+  # Output
+  cat("Campione:", sample_name, "\n")
+  print(doublet_counts)
+  cat("\n")
+}
+
+#save(seurat_list_singlets_filtered, file= "BREAST_seurat_list_singlets_filtered.RData")
+
+```
+
+
+

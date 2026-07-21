@@ -1,0 +1,422 @@
+---
+title: "merge + integration Schiroli"
+date: "2025-06-03"
+output: 
+  html_document: 
+    fig_height: 10
+    fig_width: 10
+    toc_depth: 5
+    number_sections: true
+    highlight: null
+    theme: null
+editor_options: 
+  chunk_output_type: console
+---
+#set directory
+```{r}
+setwd("/Users/...")
+```
+#install packages
+```{r}
+BiocManager::install("celldex")
+install.packages("kableExtra")
+```
+#packages
+```{r, echo=T, include=TRUE, message=FALSE}
+library(Seurat)
+library(patchwork)
+library(dplyr)
+library(ggplot2)
+library(SingleR)
+library(celldex) 
+library(ComplexHeatmap)
+library(pheatmap)
+library(scuttle)
+library(scran)
+library(scales)
+library(knitr)
+library(kableExtra)
+```
+
+#Merge
+```{r, echo=FALSE, include=FALSE, fig.height=14, fig.width=16, message=FALSE}
+#load("BREAST_seurat_list_singlets_filtered.RData")
+
+merged_seurat_obj <- merge(seurat_list_singlets_filtered[[1]], y = seurat_list_singlets_filtered[2:length(seurat_list_singlets_filtered)], add.cell.ids = c("A", "B", "C", "D"), project="SampleIntegrated")
+
+#Quality control 
+merged_seurat_obj <- NormalizeData(merged_seurat_obj)
+merged_seurat_obj <- FindVariableFeatures(merged_seurat_obj)
+merged_seurat_obj <- ScaleData(merged_seurat_obj)
+merged_seurat_obj <- RunPCA(merged_seurat_obj)
+elbow_plot_merged <- ElbowPlot(merged_seurat_obj)
+
+merged_seurat_obj <- FindNeighbors(merged_seurat_obj, dims=1:8, reduction = "pca")
+merged_seurat_obj <- FindClusters(merged_seurat_obj, resolution = 0.8, cluster.name = "unintegratedCluster")
+
+elbow_plot_cluster <- ElbowPlot(merged_seurat_obj)
+
+merged_seurat_obj <- RunUMAP(merged_seurat_obj, dims=1:10, reduction = "pca", reduction.name = "unintegratedUMAP")
+
+#save(merged_seurat_obj, file="BREAST_merged_seurat_obj.RData")
+```
+
+```{r, echo=T, include=TRUE, fig.height=14, fig.width=16, message=FALSE}
+#load("BREAST_merged_seurat_obj.RData")
+sample_name <- c("A", "B", "C", "D")
+merged_seurat_obj$sample_name <- sapply(strsplit(colnames(merged_seurat_obj), "_"), `[`, 1)
+
+DimPlot(merged_seurat_obj, reduction = "unintegratedUMAP", group.by = "sample_name", label = TRUE, repel = TRUE) +   labs(title = "UMAP Plot of merged samples by samples") +
+  theme(plot.title = element_text(hjust = 0.5, face = "bold", size = 30)) + 
+  theme_minimal()
+
+DimPlot(merged_seurat_obj, reduction = "unintegratedUMAP", group.by = "seurat_clusters", label = TRUE, repel = TRUE)
+
+```
+
+#integration CCAIntegration
+
+```{r, fig. height= 15, fig.weight= 15, echo=FALSE, include=FALSE, message=FALSE}
+integ_SC <- IntegrateLayers(object = merged_seurat_obj,
+                            method = CCAIntegration,
+                            orig.reduction = "pca",
+                            new.reduction = "integrated.cca",
+                               verbose = FALSE)
+ElbowPlot(integ_SC, ndim=50)
+
+integ_SC[["RNA"]] <- JoinLayers(integ_SC[["RNA"]])
+
+integ_SC_analysis <- FindNeighbors(integ_SC, reduction= "integrated.cca", dims =1:10)
+integ_SC_analysis <-  FindClusters(integ_SC_analysis, resolution = 0.8, cluster.name = "CCACluster")
+ElbowPlot(integ_SC_analysis, ndim=50)
+
+integ_SC_analysis <- RunUMAP(integ_SC_analysis, dims=1:8, reduction = "integrated.cca")
+
+DimPlot(integ_SC_analysis, reduction = "umap", group.by = c("CCACluster"), label = TRUE, repel = TRUE) + plot_annotation(title = "UMAP Plot of Integration") & theme (plot.title = element_text(size = 15)) 
+
+DimPlot(integ_SC_analysis, reduction = "umap", group.by = "sample_name") +
+  ggtitle("CCA integration by sample") +
+  theme(plot.title = element_text(size = 20))
+
+table(integ_SC_analysis$sample_name)
+
+#highlighting samples in UMAP
+integ_SC_analysis$highlight_A <- factor(
+  ifelse(integ_SC_analysis$sample_name == "A", "Sample A", "Other"),
+  levels = c("Sample A", "Other"))
+
+
+A <- DimPlot(
+  integ_SC_analysis,
+  reduction = "umap",
+  group.by = "highlight_A",
+  cols = c("grey", "red"),
+  pt.size = 0.1,
+  order     = "TRUE"  
+) +
+  ggtitle("Sample A") +
+  theme(plot.title = element_text(size = 20))
+
+integ_SC_analysis$highlight_B <- factor(
+  ifelse(integ_SC_analysis$sample_name == "B", "Sample B", "Other"),
+  levels = c("Sample B", "Other"))
+
+
+B <- DimPlot(
+  integ_SC_analysis,
+  reduction = "umap",
+  group.by  = "highlight_B",
+  cols      = c("grey", "blue"),
+  pt.size   = 0.1,
+  order     = "TRUE"   
+) +
+  ggtitle("Sample B") +
+  theme(plot.title = element_text(size = 20))
+
+integ_SC_analysis$highlight_c <- factor(
+  ifelse(integ_SC_analysis$sample_name == "C", "Sample C", "Other"),
+  levels = c("Sample C", "Other"))
+
+C <- DimPlot(
+  integ_SC_analysis,
+  reduction = "umap",
+  group.by = "highlight_c",
+  cols = c("grey", "deeppink"), 
+  pt.size = 0.1,
+  order     = "TRUE") + 
+  ggtitle("Sample C") +
+  theme(plot.title = element_text(size = 20))
+
+
+integ_SC_analysis$highlight_d <- factor(
+  ifelse(integ_SC_analysis$sample_name == "D", "Sample D", "Other"),
+  levels = c("Sample D", "Other"))
+ 
+D <- DimPlot(integ_SC_analysis,
+  reduction = "umap",
+  group.by = "highlight_d",
+  cols = c("grey", "orange"),  
+  pt.size = 0.1, order     = "TRUE" )  +
+  ggtitle("Sample D") +
+  theme(plot.title = element_text(size = 20)) 
+
+plot_CCA <-A + B + C + D
+
+
+head(Idents(integ_SC_analysis), 15)
+
+top15_CCA <- head(VariableFeatures(integ_SC_analysis), 15)
+FeaturePlot(integ_SC_analysis, features = c("IGKC", "IGHA1", "SPP1", "FABP4", "FN1"), split.by = "sample_name", reduction = "umap") #top15
+
+
+```
+
+#reference
+```{r, echo=F, include=T, message=FALSE}
+# ref <- celldex::HumanPrimaryCellAtlasData()
+# ref$label.main
+# save(ref, file="ref.RData")
+```
+
+#SingleR annotation con ATLAS
+```{r, echo=T, include=TRUE, message=FALSE}
+
+#load("/Users/.../integ_SC_analysis.RData")
+
+matrix_CCA <- GetAssayData(integ_SC_analysis, layer = "data")
+
+table(ref$label.main)
+unique(ref$label.fine)
+unique(ref$label.main)
+
+
+ref_CellAtlas_keep <- c("T_cells", "B_cell", "Epithelial_cells", "Endothelial_cells", "Fibroblasts", "Macrophage", "Monocyte" )
+
+ref_CellAtlas_filtered <- ref[, ref$label.main %in% ref_CellAtlas_keep]
+ref_CellAtlas_filtered$label.main
+
+annot_CellAtlas_CCA <- SingleR(test = matrix_CCA, ref = ref_CellAtlas_filtered, labels = ref_CellAtlas_filtered$label.main)
+
+integ_SC_analysis$SingleR_annot_CellAtlas_filt_CCA <- annot_CellAtlas_CCA$labels
+table(integ_SC_analysis$SingleR_annot_CellAtlas_filt_CCA)
+
+integ_SC_analysis$SingleR_annot_CellAtlas_filt_CCA <- dplyr::case_when(
+  integ_SC_analysis$SingleR_annot_CellAtlas_filt_CCA == "Fibroblasts" ~ "Stromal",
+  integ_SC_analysis$SingleR_annot_CellAtlas_filt_CCA %in% c("Macrophage", "Monocyte") ~ "Myeloid",
+  integ_SC_analysis$SingleR_annot_CellAtlas_filt_CCA %in% c("T_cells") ~ "T Cells",
+  integ_SC_analysis$SingleR_annot_CellAtlas_filt_CCA %in% c("B_cell") ~ "B Cells",  
+  integ_SC_analysis$SingleR_annot_CellAtlas_filt_CCA == "Epithelial_cells" ~ "Epithelial",
+  integ_SC_analysis$SingleR_annot_CellAtlas_filt_CCA == "Endothelial_cells" ~ "Endothelial")
+
+table(integ_SC_analysis$SingleR_annot_CellAtlas_filt_CCA)
+
+
+DimPlot(
+  integ_SC_analysis,
+  group.by = "SingleR_annot_CellAtlas_filt_CCA",
+  reduction = "umap",
+  repel = TRUE) +
+  plot_annotation(title = "HumanPrimaryCellAtlasData Annotation") +
+  labs(color = "Cell type") +
+  theme(plot.title = element_text(size = 15))
+
+custom_colors <- c(
+  "A" = "red",
+  "B" = "blue",
+  "C" = "deeppink",
+  "D" = "orange",
+  "Other" = "lightgrey"
+)
+
+
+integ_SC_analysis$Stromal <- ifelse(integ_SC_analysis$SingleR_annot_CellAtlas_filt_CCA == "Stromal", integ_SC_analysis$sample_name, "Other")
+
+DimPlot(integ_SC_analysis, 
+        group.by = "Stromal", 
+        reduction = "umap", 
+        cols = custom_colors) + 
+  plot_annotation(title = "Fibroblasts for Sample") & 
+  theme(plot.title = element_text(size = 15))
+
+integ_SC_analysis$T_cells <- ifelse(integ_SC_analysis$SingleR_annot_CellAtlas_filt_CCA == "T Cells", integ_SC_analysis$sample_name, "Other")
+
+DimPlot(integ_SC_analysis, 
+        group.by = "T_cells", 
+        reduction = "umap", 
+        cols = custom_colors) + 
+  plot_annotation(title = "T_cells for Sample") & 
+  theme(plot.title = element_text(size = 15))
+
+integ_SC_analysis$B_cell <- ifelse(integ_SC_analysis$SingleR_annot_CellAtlas_filt_CCA == "B Cells", integ_SC_analysis$sample_name, "Other")
+
+DimPlot(integ_SC_analysis, 
+        group.by = "B_cell", 
+        reduction = "umap", 
+        cols = custom_colors) + 
+  plot_annotation(title = "B_cell for Sample") & 
+  theme(plot.title = element_text(size = 15))
+
+
+integ_SC_analysis$Epithelial_cells <- ifelse(integ_SC_analysis$SingleR_annot_CellAtlas_filt_CCA == "Epithelial", integ_SC_analysis$sample_name, "Other")
+
+DimPlot(integ_SC_analysis, 
+        group.by = "Epithelial_cells", 
+        reduction = "umap", 
+        cols = custom_colors) + 
+  plot_annotation(title = "Epithelial_cells for Sample") & 
+  theme(plot.title = element_text(size = 15))
+
+integ_SC_analysis$Endothelial_cells <- ifelse(integ_SC_analysis$SingleR_annot_CellAtlas_filt_CCA == "Endothelial", integ_SC_analysis$sample_name, "Other")
+
+DimPlot(integ_SC_analysis, 
+        group.by = "Endothelial_cells", 
+        reduction = "umap", 
+        cols = custom_colors) + 
+  plot_annotation(title = "Endothelial_cells for Sample") & 
+  theme(plot.title = element_text(size = 15))
+
+
+
+sample_col <- "sample_name"
+cell_col <- "SingleR_annot_CellAtlas_filt_CCA"
+cluster_col <- "CCACluster"
+
+df <- integ_SC_analysis@meta.data %>%
+  tibble::rownames_to_column("cell") %>%
+  select(cell, all_of(cell_col), all_of(sample_col))
+
+pct_df <- df %>%
+  dplyr::count(.data[[sample_col]], .data[[cell_col]], name = "n") %>%
+  dplyr::group_by(.data[[sample_col]]) %>%
+  dplyr::mutate(pct = n / sum(n)) %>%
+  dplyr::ungroup()
+
+ggplot(pct_df, aes(x = .data[[sample_col]], y = pct, fill = .data[[cell_col]])) +
+  geom_col(width = 0.85, color = "white", linewidth = 0.2) +
+  scale_y_continuous(labels = percent_format(accuracy = 1), expand = expansion(mult = c(0, 0.02))) +
+  labs(x = "Samples", y = "% cells", fill = "Annotation Cell_ATLAS") +
+  theme_classic(base_size = 12) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+#save(integ_SC_analysis, file = "integ_SC_analysis.RData")
+```
+
+#markers analysis for cell type
+```{r}
+
+# FeaturePlot Epithelial cells
+FeaturePlot(
+  integ_SC_analysis,
+  reduction= "umap",
+  features = c("EPCAM", "KRT18", "KRT7", "KRT8"),
+  split.by = "sample_name")
+
+FeaturePlot(
+  integ_SC_analysis,
+  reduction= "umap",
+  features = c("KRT8", "KRT18", "KRT19", "KRT7", "EPCAM", "XBP1","ACTA2","CDH1", "MUC1", "ESR1", "PGR", "AR", "FOXA1", "GATA3"), cols = c("lightgrey", "red")) + plot_annotation("Epithelial cell - Manual Annotation")
+
+
+
+# FeaturePlot T cells
+FeaturePlot(
+  integ_SC_analysis,
+  reduction= "umap",
+  features = c("CD3D", "CD3E", "CD3G", "CD8A", "GZMB", "PRF1", "CD4", "IL7R", "PDCD1", "LAG3", "TIGIT", "HAVCR2", "FOXP3", "IL2RA", "CTLA4"),
+  cols = c("lightgrey", "red")) + plot_annotation("T cells - Manual Annotation")
+
+FeaturePlot(
+  integ_SC_analysis,
+  reduction= "umap",
+  features = c("CD3D", "CD3E", "CD8A", "CD4"),
+  split.by = "sample_name")
+
+
+
+# FeaturePlot B cells
+FeaturePlot(
+  integ_SC_analysis,
+  reduction= "umap",
+  features = c("CD19", "MS4A1", "CD79A", "CD79B", "CD22", "CD74", "MZB1", "XBP1", "PRDM1", "SDC1", "IGHM", "IGHD", "IGHG1", "IGHA1", "IGKC"),
+  cols = c("lightgrey", "red")) +  plot_annotation("B cells - Manual Annotation")
+
+FeaturePlot(
+  integ_SC_analysis,
+  reduction= "umap",
+  features = c("CD19", "CD22", "CD74"),
+ split.by = "sample_name")
+
+
+# FeaturePlot Fibroblast cells
+FeaturePlot(
+  integ_SC_analysis,
+  reduction= "umap",
+  features = c("COL1A1", "COL1A2", "COL3A1", "FN1", "VIM", "FAP", "PDPN", "PDGFRA", "PDGFRB", "ACTA2", "TAGLN", "MYL9", "CXCL12", "IL6", "CCL2", "MMP2", "MMP11", "LOX"),
+  cols = c("lightgrey", "red"))  +  plot_annotation("Fibrobast cells - Manual Annotation")
+
+FeaturePlot(
+  integ_SC_analysis,
+  reduction= "umap",
+  split.by = "sample_name",
+  features = c("COL1A1", "COL1A2", "COL3A1", "FN1"))
+
+
+# FeaturePlot Endothelial cells
+FeaturePlot(
+  integ_SC_analysis,
+  reduction= "umap",
+  features = c("PECAM1", "CD34", "VWF", "CLDN5", "CDH5", "ESAM", "KDR", "FLT1", "TEK", "ENG", "DLL4", "ESM1", "PROX1", "PDPN", "LYVE1", "FLT4"), cols = c("lightgrey", "red")) + plot_annotation(title = "Endothelial cell - Manual annotation")
+
+FeaturePlot(
+  integ_SC_analysis,
+  reduction= "umap",
+  split.by = "sample_name",
+  features = c("PECAM1", "VWF", "CLDN5", "CDH5", "FLT1", "RAMP2"))
+```
+
+#%cell
+```{r, fig.height=15}
+#cells for samples and type
+cell_counts_ATLAS <- integ_SC_analysis@meta.data %>%
+  dplyr::group_by(sample_name, SingleR_annot_CellAtlas_filt_CCA) %>%
+  dplyr::summarise(count = n(), .groups = "drop") %>%
+  dplyr::group_by(sample_name) %>%
+  dplyr::mutate(percent = 100 * count / sum(count))
+
+ggplot(cell_counts_ATLAS, aes(x = sample_name, y = percent, fill = SingleR_annot_CellAtlas_filt_CCA)) +
+  geom_bar(stat = "identity", position = "stack") +
+  labs(y = "% cells", x = "Samples", fill = "Annotations Cell_ATLAS") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(hjust = 1)) 
+
+table(integ_SC_analysis$SingleR_annot_CellAtlas_filt_CCA)
+cell_counts_ATLAS$Sample <- cell_counts_ATLAS$sample_name
+percent_table <- cell_counts_ATLAS %>%
+  dplyr::ungroup() %>%
+  dplyr::select(Sample, SingleR_annot_CellAtlas_filt_CCA, percent) %>%
+  tidyr::pivot_wider(
+    names_from = SingleR_annot_CellAtlas_filt_CCA,
+    values_from = percent,
+    values_fill = 0
+  ) %>%
+  dplyr::mutate(across(-Sample, ~ round(.x, 1)))
+
+kable(
+  percent_table,
+  caption = "Percentages of cells for samples",
+  digits = 1,        
+  align = "c"        
+)
+
+percent_table %>%
+  kable(
+    caption = "Percentages of cells for samples",
+    digits = 1,
+    align = "c"
+  ) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed", "responsive"),
+    full_width = FALSE,
+    position = "center"
+  )
+```

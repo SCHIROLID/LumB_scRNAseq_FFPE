@@ -1,0 +1,356 @@
+---
+title: "infercnv_2"
+output: html_document
+date: "2026-01-27"
+editor_options: 
+  chunk_output_type: console
+---
+
+#packages
+```{r}
+devtools::install_url("http://sourceforge.net/projects/mcmc-jags/files/rjags/4/rjags_4-4.tar.gz",
+args="--configure-args='--with-jags-include=/Users/casallas/homebrew/opt/jags/include/JAGS
+--with-jags-lib=/Users/casallas/homebrew/opt/jags/lib'")
+library(infercnv)
+
+library(readr)
+library(matrixStats)
+library(openxlsx)
+library(dplyr)
+library(ggplot2)
+library(ggpubr)
+```
+
+```{r}
+setwd("/Users/...")
+
+# load("integ_SC_analysis.RData")
+# load("epithelial4.RData")
+# load("Stromal_cells.RData")
+
+```
+
+#infercnv
+
+```{r}
+table(integ_SC_analysis$SingleR_annot_CellAtlas_filt_CCA)
+epi_Stromal <- subset(
+integ_SC_analysis,
+subset = SingleR_annot_CellAtlas_filt_CCA %in% c("Epithelial", "Stromal")) #21336
+
+# save(epi_Stromal, file="epi_Stromal.RData")
+
+DimPlot(epi_Stromal, reduction="umap", group.by = "SingleR_annot_CellAtlas_filt_CCA", split.by = "sample_name")
+table(epi_Stromal$SingleR_annot_CellAtlas_filt_CCA)
+
+EPITH_STROMAL_matrix <- as.matrix(GetAssayData(epi_Stromal, assay = "RNA", layer = "counts"))
+
+write.table(EPITH_STROMAL_matrix, file = "infercnv_counts.txt", sep = "\t", quote = FALSE, col.names = NA)
+
+infercnv_gene_order <- read_delim("/Users/.../infercnv_gene_order.txt", delim = "\t", escape_double = FALSE, col_names = FALSE, trim_ws = TRUE)
+
+
+cell_annotations_stromal <- data.frame(
+  Cell = colnames(epi_Stromal),
+  CellType = epi_Stromal$SingleR_annot_CellAtlas_filt_CCA)
+
+write.table(cell_annotations_stromal, file = "cell_annotations_stromal.txt",
+            sep = "\t", quote = FALSE, row.names = FALSE, col.names = FALSE)
+
+
+infercnv_obj_epi_strom <- CreateInfercnvObject(
+  raw_counts_matrix = "infercnv_counts.txt",
+  annotations_file = "cell_annotations_stromal.txt",
+  delim = "\t",
+  gene_order_file = "infercnv_gene_order.txt",
+  ref_group_names = c("Stromal"))
+
+# save(infercnv_obj_epi_strom, file="infercnv_obj_epi_strom.RData")
+
+```
+
+```{r}
+#load("infercnv_obj_epi_strom.RData")
+infercnv_obj_stromal <- infercnv::run(
+   infercnv_obj_epi_strom,
+   cutoff = 0.1,
+   out_dir = "infercnv_output_stromal", #output folder
+   cluster_by_groups = TRUE,
+   denoise = TRUE,
+   HMM = TRUE) #Hidden Markov model
+```
+
+#analysis
+```{r, fig.height=8, fig.width=10}
+#path <- "/Users/.../04_logtransformedHMMi6_epith_stom.infercnv_obj"
+
+infercnv_obj <- readRDS(gzcon(file(path, "rb")))
+class(infercnv_obj)
+
+cnv_mat <- infercnv_obj@expr.data
+dim(cnv_mat)
+
+baseline <- rowMedians(cnv_mat, na.rm = TRUE)
+cnv_score <- colMeans(abs(sweep(cnv_mat, 1, baseline, "-")), na.rm = TRUE)
+summary(cnv_score)
+
+common <- intersect(colnames(epithelial4), names(cnv_score))
+length(common)
+
+epithelial4$infercnv_score <- NA_real_
+epithelial4$infercnv_score[common] <- cnv_score[common]
+
+cells_with_cnv <- colnames(epithelial4)[!is.na(epithelial4$infercnv_score)]
+FeaturePlot(
+  subset(epithelial4, cells = cells_with_cnv),
+  features = "infercnv_score",
+  reduction = "umap_epithelial",
+  cols = c("purple", "yellow")
+)
+
+
+df_cnv <- data.frame(
+  cnv = epithelial4$infercnv_score,
+  celltype = epithelial4$sample_name
+)
+
+ggplot(df_cnv, aes(celltype, cnv, fill = celltype)) +
+  geom_violin(trim = FALSE) +
+  geom_boxplot(width = 0.1, outlier.shape = NA) +
+  scale_fill_manual(
+    values = c("red", "blue", "deeppink", "orange") )+
+  theme_classic() +
+  labs(y = "inferCNV score", x = "")
+
+
+
+df_cnv <- data.frame(
+  cnv = epithelial4$infercnv_score,
+  celltype = epithelial4$Epithelial_subcluster)
+cluster <- epithelial4$Epithelial_subcluster
+ggplot(df_cnv, aes(celltype, cnv, fill = cluster)) +
+  geom_violin(trim = FALSE) +
+  geom_boxplot(width = 0.1, outlier.shape = NA) +
+  theme_classic() +
+    scale_fill_manual(values = c(
+"0" = "#A3A500",   # salmon
+"1" = "#F8766D",  # verde oliva
+"2" = "#00BF7D",   # verde acqua
+"3" = "#00B0F6",   # azzurro
+"4" = "#E76BF3")) + labs(y = "inferCNV score", x = "Epithelial Subcluster", title = "inferCNV score by Epithelial clusters")
+
+
+df_cnv$celltype <- factor(df_cnv$celltype)
+
+
+kw <- kruskal.test(cnv ~ celltype, data = df_cnv)
+
+kw_df <- data.frame(
+  Test = "Kruskal-Wallis",
+  Statistic = kw$statistic,
+  P_value = kw$p.value
+)
+
+kw_df
+
+pw <- pairwise.wilcox.test(
+  df_cnv$cnv,
+  df_cnv$celltype,
+  p.adjust.method = "BH"
+)
+
+pw$p.value
+
+pairwise_to_df <- function(pmat) {
+  df <- as.data.frame(as.table(pmat))
+  colnames(df) <- c("Cluster1", "Cluster2", "Adjusted_P_value")
+  
+  df <- df[!is.na(df$Adjusted_P_value), ]
+  
+  # aggiungo significatività
+  df$Significance <- cut(
+    df$Adjusted_P_value,
+    breaks = c(-Inf, 0.001, 0.01, 0.05, Inf),
+    labels = c("***", "**", "*", "ns")
+  )
+  
+  return(df)
+}
+
+pw_df <- pairwise_to_df(pw$p.value)
+
+pw_df
+
+desc_df <- df_cnv %>%
+  group_by(celltype) %>%
+  summarise(
+    n_cells = n(),
+    mean_cnv = mean(cnv, na.rm = TRUE),
+    median_cnv = median(cnv, na.rm = TRUE),
+    sd_cnv = sd(cnv, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+desc_df
+
+wb <- createWorkbook()
+
+addWorksheet(wb, "Kruskal_test")
+writeData(wb, "Kruskal_test", kw_df)
+
+addWorksheet(wb, "Pairwise_Wilcoxon")
+writeData(wb, "Pairwise_Wilcoxon", pw_df)
+
+addWorksheet(wb, "Descriptive_stats")
+writeData(wb, "Descriptive_stats", desc_df)
+
+saveWorkbook(
+  wb,
+  file = "inferCNV_cluster_statistics_epit_vs_stromal.xlsx",
+  overwrite = TRUE
+)
+```
+
+#statistic analysis in cluster
+```{r}
+df_cnv <- data.frame(
+  cnv = epithelial4$infercnv_score,
+  sample = epithelial4$sample_name,
+  cluster = Idents(epithelial4)
+)
+
+# condition
+df_cnv$condition <- ifelse(df_cnv$sample %in% c("A","B"),
+                           "recurrence",
+                           "healthy")
+
+df_cnv$condition <- factor(df_cnv$condition,
+                           levels = c("recurrence","healthy"))
+
+table(df_cnv$condition)
+
+# test per cluster
+stat_test <- compare_means(
+  cnv ~ condition,
+  data = df_cnv,
+  group.by = "cluster",
+  method = "wilcox.test"
+)
+
+stat_test
+
+ggplot(df_cnv, aes(sample, cnv, fill = sample)) +
+  geom_violin(trim = FALSE) +
+  geom_boxplot(width = 0.1, outlier.shape = NA) +
+  
+  facet_wrap(~ cluster, scales = "free_y") +
+  
+  scale_fill_manual(values = c(
+    "A" = "red",
+    "B" = "blue",
+    "C" = "deeppink",
+    "D" = "orange"
+  )) +
+  
+  stat_compare_means(
+    aes(group = condition),
+    method = "wilcox.test",
+    label = "p.format"
+  ) +
+  
+  theme_classic() +
+  labs(y = "inferCNV score", x = "Sample")
+
+```
+
+#statistic samples 
+```{r}
+df_cnv <- data.frame(
+  cnv = epithelial4$infercnv_score,
+  sample = epithelial4$sample_name
+)
+
+df_cnv$condition <- ifelse(df_cnv$sample %in% c("A","B"),
+                           "recurrence",
+                           "healthy")
+table(df_cnv$condition) 
+df_cnv$condition <- factor(df_cnv$condition,
+                           levels = c("recurrence","healthy"))
+
+wilcox.test(cnv ~ condition, data = df_cnv)
+
+ggplot(df_cnv, aes(sample, cnv, fill = sample)) +
+  geom_violin(trim = FALSE) +
+  scale_fill_manual(values = c(
+    "A" = "red",
+    "B" = "blue",
+    "C" = "deeppink",
+    "D" = "orange"
+  )) +
+  stat_compare_means(
+    aes(group = condition),
+    method = "wilcox.test",
+    label = "p.format"
+  ) +
+  theme_classic() +
+  labs(y = "inferCNV score", x = "")
+
+```
+
+
+```{r}
+df_cluster_sample$Epithelial_subcluster <- factor(df_cluster_sample$Epithelial_subcluster)
+
+kw <- kruskal.test(mean_cnv ~ Epithelial_subcluster, data = df_cluster_sample)
+kw
+
+library(rstatix)
+
+dunn_df <- df_cluster_sample %>%
+  dunn_test(mean_cnv ~ Epithelial_subcluster, p.adjust.method = "BH") %>%
+  add_significance("p.adj")
+
+dunn_df
+
+
+
+pw_df <- df_cluster_sample %>%
+  pairwise_wilcox_test(mean_cnv ~ Epithelial_subcluster,
+                       p.adjust.method = "BH") %>%
+  add_significance("p.adj")
+
+pw_df
+
+ggplot(df_cluster_sample,
+                 aes(x = Epithelial_subcluster, y = mean_cnv, fill = Epithelial_subcluster)) +
+  geom_boxplot(width = 0.6, alpha = 0.5, outlier.shape = NA) +
+  geom_jitter(width = 0.15, size = 3) +
+  stat_compare_means(method = "kruskal.test") +
+  theme_classic(base_size = 14) +
+  labs(x = "Epithelial Subcluster", y = "Mean inferCNV score (per sample)") +
+  theme(legend.position = "top")
+
+
+kw <- kruskal.test(mean_cnv ~ Epithelial_subcluster, data = df_cluster_sample)
+
+kw$p.value
+
+label_kw <- paste0("Kruskal-Wallis, p = ", signif(kw$p.value, 2))
+
+ggplot(df_cluster_sample,
+       aes(x = Epithelial_subcluster,
+           y = mean_cnv,
+           fill = condition)) +
+  geom_boxplot(width = 0.6, alpha = 0.5, outlier.shape = NA) +
+  geom_jitter(width = 0.15, size = 3) +
+  annotate("text",
+           x = 3,   # posizione orizzontale
+           y = max(df_cluster_sample$mean_cnv) + 0.003,
+           label = label_kw,
+           size = 5) +
+  theme_classic(base_size = 14) +
+  labs(x = "Epithelial Subcluster",
+       y = "Mean inferCNV score (per sample)") +
+  theme(legend.position = "top")
+x = mean(as.numeric(df_cluster_sample$Epithelial_subcluster))
+```

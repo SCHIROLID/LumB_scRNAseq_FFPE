@@ -1,0 +1,877 @@
+---
+title: "myeloid"
+output: html_document
+date: "2026-01-19"
+editor_options: 
+  chunk_output_type: console
+---
+```{r}
+setwd("/Users/...")
+load("/Users/.../integ_SC_analysis.RData")
+```
+
+```{r}
+library(dplyr)
+library(ggplot2)
+library(SingleR)
+library(patchwork)
+library(edgeR)
+library(limma)
+library(pheatmap)
+library(GSVA)
+library(Seurat)
+library(GSVA)
+library(msigdbr)
+library(dplyr)
+library(ComplexHeatmap)
+library(circlize)  
+library(msigdbr)
+library(fgsea)
+library(Seurat)
+library(SingleCellExperiment)
+library(slingshot)
+library(RColorBrewer)
+```
+
+```{r}
+table(integ_SC_analysis$SingleR_annot_CellAtlas_filt_CCA)
+Myeloid_cells <- subset(integ_SC_analysis, subset = SingleR_annot_CellAtlas_filt_CCA == "Myeloid") #3014
+
+table(integ_SC_analysis$SingleR_annot_CellAtlas_filt_CCA)
+
+#save(Myeloid_cells, file= "Myeloid_cells.RData")
+#load("/Users/.../Myeloid_cells.RData")
+```
+
+
+#cluster Myeloid cells analysis (4 clusters)
+```{r}
+Assays(Myeloid_cells)
+Reductions(Myeloid_cells)
+ElbowPlot(Myeloid_cells)
+
+# Subclustering using integrated PCA
+Myeloid_cells1 <- FindNeighbors(
+  Myeloid_cells,
+  reduction = "integrated.cca",
+  dims = 1:4) 
+
+Myeloid_cells1 <- FindClusters(
+  Myeloid_cells1,
+  resolution   = 0.3, 
+  cluster.name = "Myeloid_subcluster")
+
+table(Myeloid_cells1$Myeloid_subcluster)
+
+Myeloid_cells1 <- RunUMAP(
+  Myeloid_cells1,
+  reduction      = "integrated.cca",
+  dims           = 1:4,
+  reduction.name = "umap_myeloid")
+
+DimPlot(
+  Myeloid_cells1,
+  reduction = "umap_myeloid",
+  group.by  = "sample_name",
+  pt.size   = 1
+) + ggtitle("Myeloid cells – samples")
+
+# Colori per subcluster
+DimPlot(
+  Myeloid_cells1,
+  reduction = "umap_myeloid",
+  group.by  = "Myeloid_subcluster",
+  label     = TRUE,
+  pt.size   = 1
+) + ggtitle("Myeloid cells subclustering")
+
+table(Myeloid_cells1$sample_name)
+table(Myeloid_cells1$Myeloid_subcluster)
+
+gene_myel <- c("MRC1", "MSR1", "TREM2", "SIGLEC1", "CD163")
+
+FeaturePlot(
+  object = Myeloid_cells1,
+  features = gene_myel,
+  reduction = "umap_myeloid",
+  order= TRUE,
+  ncol = 2)
+
+VlnPlot(
+  object = Myeloid_cells1,
+  features = gene_myel,
+  ncol = 2) 
+
+
+gene_M1 <- c("CD38", "GPR18", "FPR2")
+
+FeaturePlot(
+  object = Myeloid_cells1,
+  features = gene_M1,
+  reduction = "umap_myeloid",
+  order= TRUE,
+  ncol = 2)
+
+VlnPlot(
+  object = Myeloid_cells1,
+  features =  c("PCNA", "MKI67", "CDKN1A"))
+
+FeaturePlot(
+  object = Myeloid_cells1,
+  features = c("PCNA", "MKI67", "CDKN1A") ,
+  reduction = "umap_myeloid",
+  order= TRUE)
+
+VlnPlot(
+  object = Myeloid_cells1,
+  features =  c("LAG3", "CD274"))
+
+VlnPlot(
+  object = Myeloid_cells1,
+  features = c("LAG3", "CD274"),
+  group.by = "sample_name")
+
+FeaturePlot(
+  object = Myeloid_cells1,
+  features =  c("LAG3", "CD274"),
+  reduction = "umap_myeloid",
+  order= TRUE,
+  ncol = 2)
+
+
+table(Myeloid_cells1$sample_name)
+table(Myeloid_cells1$Myeloid_subcluster)
+table(Myeloid_cells1$Myeloid_subcluster, Myeloid_cells1$sample_name)
+
+```
+
+```{r}
+df <- as.data.frame(
+  table(
+    Myeloid_cells1$Myeloid_subcluster,
+    Myeloid_cells1$sample_name))
+
+colnames(df) <- c("Cluster", "Sample", "Count")
+
+
+df_perc <- df %>%
+  group_by(Sample) %>%
+  mutate(Percent = Count / sum(Count) * 100)
+
+
+ggplot(df_perc, aes(x = Sample, y = Percent, fill = Cluster)) +
+  geom_bar(stat = "identity") +
+  ylab("Percent of cells") +
+  xlab("Myeloid subcluster") +
+  theme_classic() +
+  scale_y_continuous(expand = c(0, 0))
+
+```
+
+#annotation cluster #2
+```{r}
+markers_list <- list(c("LYZ", "MARCO", "CD68", "FCGR3A", "IFNA1", "IFNG"))
+genes <- unique(unlist(markers_list))
+
+Idents(Myeloid_cells1) <- "Myeloid_subcluster"
+
+DotPlot(
+  object = Myeloid_cells1,
+  features = genes,
+  assay = "RNA"
+) +
+  RotatedAxis() +
+  labs(title = "DotPlot markers") +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, size=8))
+
+genes_myeloid <- list(c("S100A8", "S100A9", "IL1B", "FCGR2A", "CLEC9A", "CD1C","LY6E", "VCAN", "CTSD", "FCN2", "B2M", "CXCL9", "CXCL10", "IDO1", "CD274", "GZMB", "PRF1", "EGR1", "SIGLEC1", "FABP5", "APOE", "TREM2", "CCL18"))
+
+genes_myeloid <- unique(unlist(genes_myeloid))
+
+present <- genes_myeloid[genes_myeloid %in% rownames(Myeloid_cells1)]
+missing <- setdiff(genes_myeloid, rownames(Myeloid_cells1))
+
+present
+missing
+
+DotPlot(
+  object = Myeloid_cells1,
+  features = genes_myeloid,
+  assay = "RNA"
+) +
+  RotatedAxis() +
+  labs(title = "DotPlot markers-Myeloid") +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, size=8))
+
+
+
+IFNresp= c("GZMB","PRF1","B2M","CXCL9", "CXCL10", "IDO1", "CD274")
+Macro_extr = c("FABP5", "TREM2", "CCL18", "MARCO", "LYZ", "CD68")
+Dendritiche = c("CLEC9A", "CD1C")
+
+
+myeloid_markers <- list(
+  Monocytes = c("CD14","FCGR3B","FCGR3A"),
+  M1 = c("FCGR1A","CD86", "TLR2", "CCR7", "TNF","IL12A","IL23A", "CXCL10","IL1B", "S100A9", "FCGR2A", "CXCL9", "CCL5", "NFKBIA", "STAT1", "IRF1", "GBP1", "GBP5"),
+  M2 = c("CD163","MRC1","CD200R1","CD80","CD209","IL10","VEGFA","TGFB1", "EGR1","SIGLEC1","MSR1","C1QC","APOE","LGALS3","SPP1"))
+
+# Monocytes = c("CD14","FCGR3B","FCGR3A")
+# M1 = c("FCGR1A","CD86", "TLR2", "CCR7", "TNF","IL12A","IL23A", "CXCL10","IL1B", "S100A9", "FCGR2A", "CXCL9", "CCL5", "NFKBIA", "STAT1", "IRF1", "GBP1", "GBP5")
+# M2 = c("CD163","MRC1","CD200R1","CD80","CD209","VEGFA","TGFB1", "EGR1","SIGLEC1","MSR1","C1QC","APOE","LGALS3","SPP1","IL10")
+
+M1 = c("IRF1","FCGR1A", "CXCL10", "FCGR2A", "CXCL9", "CD86", "GBP5", "STAT1", "CD38")
+M2 = c ("MRC1","MSR1","TREM2","SIGLEC1","CD163")
+
+gene = c("LAG3","IDO1", "CD274")
+
+
+FeaturePlot(
+  object = Myeloid_cells1,
+  features = gene,
+  reduction = "umap_myeloid",
+  order= TRUE,
+  ncol = 3)
+
+VlnPlot(
+  object = Myeloid_cells1,
+  features = gene,
+  ncol = 3
+) 
+
+VlnPlot(
+  object = Myeloid_cells1,
+  features = gene,
+  ncol = 3,
+  group.by = "sample_name"
+) 
+
+DotPlot(
+  object = Myeloid_cells1,
+  features = myeloid_markers,
+  assay = "RNA"
+) +
+  RotatedAxis() +
+  labs(title = "DotPlot markers") +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, size=8))
+```
+
+
+```{r}
+meta <- Myeloid_cells1@meta.data
+counts <- GetAssayData(Myeloid_cells1, assay = "RNA", layer = "counts")
+
+table(meta$sample_name)
+
+samples <- sort(unique(meta$sample_name))
+
+coldata <- data.frame(
+  sample = samples,
+  condition = ifelse(samples %in% c("A", "B"), "recurrence","healthy")
+)
+rownames(coldata) <- coldata$sample
+coldata
+
+group <- factor(coldata$condition)
+group
+
+pb_counts <- sapply(samples, function(s) {
+  cells_s <- rownames(meta)[meta$sample_name == s]
+  Matrix::rowSums(counts[, cells_s, drop = FALSE])
+})
+
+pb_counts <- as.matrix(pb_counts)
+mode(pb_counts) <- "integer"  
+
+dim(pb_counts)  # 18129 x 4 
+colnames(pb_counts)
+
+y <- DGEList(counts = pb_counts, group = group)
+
+keep <- filterByExpr(y, group = group)
+y <- y[keep, , keep.lib.sizes = FALSE]
+
+y <- calcNormFactors(y)
+
+dim(y)
+
+design <- model.matrix(~ group)
+design
+
+y <- estimateDisp(y, design)
+
+fit <- glmQLFit(y, design)
+
+
+qlf <- glmQLFTest(fit, coef = "grouprecurrence")
+res_edgeR <- topTags(qlf, n = Inf)
+res_df <- as.data.frame(res_edgeR)
+
+head(res_df)
+
+res_sig <- res_df[res_df$PValue < 0.05 & abs(res_df$logFC) > 2, ]
+
+head(res_sig)
+```
+
+```{r}
+res_sig <- res_sig[order(res_sig$FDR ), ]
+top_genes_edgeR <- rownames(res_sig)[1:80] 
+
+
+logCPM <- cpm(y, log = TRUE, prior.count = 1)   # geni x campioni
+
+# Matrix for top 80 genes only
+mat <- logCPM[top_genes_edgeR, , drop = FALSE]
+mat_scaled <- t(scale(t(mat)))
+ann_col <- coldata[colnames(mat_scaled), c("condition", "sample"), drop = FALSE]
+
+ann_colors <- list(
+  sample = c(
+    "A" = "red",
+    "B" = "blue",
+    "C" = "deeppink",
+    "D" = "orange"
+  ))
+
+
+pheatmap(
+  mat_scaled,
+  annotation_col = ann_col,
+  annotation_colors = ann_colors,
+  show_rownames = TRUE,
+  clustering_distance_rows = "euclidean",
+  clustering_distance_cols = "euclidean",
+  clustering_method = "complete",
+  fontsize_row = 6,
+  main = "80 Differential expression genes (edgeR) - Myeloid Cells"
+)
+
+
+list <- c("MRC1", "MSR1", "TREM2", "SIGLEC1", "CD163", "CD38", "FCGR2A", "FCGR1A", "CXCL9", "CXCL10", "CD86", "IRF1", "GBP1", "GBP5", "STAT1", "IDO1", "LAG3", "CD274")
+
+logCPM <- cpm(y, log = TRUE, prior.count = 1)   # geni x campioni
+
+
+mat_list <- logCPM[list, , drop = FALSE]
+mat_scaled_list <- t(scale(t(mat_list)))
+ann_col <- coldata[colnames(mat_scaled_list), c("condition", "sample"), drop = FALSE]
+
+ann_colors <- list(
+  sample = c(
+    "A" = "red",
+    "B" = "blue",
+    "C" = "deeppink",
+    "D" = "orange"
+  ))
+
+
+pheatmap(
+  mat_scaled_list,
+  annotation_col = ann_col,
+  annotation_colors = ann_colors,
+  show_rownames = TRUE,
+  clustering_distance_rows = "euclidean",
+  clustering_distance_cols = "euclidean",
+  clustering_method = "complete",
+  cluster_cols = FALSE,
+  fontsize_row = 6,
+  main = "Selected gene list differential expression genes (edgeR) - Myeloid Cells"
+)
+```
+
+
+#pathway Myeloid
+```{r}
+meta <- Myeloid_cells1@meta.data
+counts <- GetAssayData(Myeloid_cells1, assay = "RNA", layer = "counts")
+
+unique(meta$Myeloid_subcluster)
+table(meta$Myeloid_subcluster, useNA = "ifany")
+
+samples <- sort(unique(meta$sample_name))
+
+pb_counts <- sapply(samples, function(s) {
+  cells_s <- rownames(meta)[meta$sample_name == s]
+  Matrix::rowSums(counts[, cells_s, drop = FALSE])
+})
+
+pb_counts <- as.matrix(pb_counts)
+mode(pb_counts) <- "integer"
+colnames(pb_counts) <- samples
+
+dim(pb_counts)   # geni x 4
+logCPM_pb <- cpm(pb_counts, log = TRUE, prior.count = 1)
+
+m_hallmark <- msigdbr(species = "Homo sapiens", category = "H")
+hallmark_list <- split(m_hallmark$gene_symbol, m_hallmark$gs_name)
+
+# ranking from edgeR results (topTags table)
+ranks <- res_df$logFC
+names(ranks) <- rownames(res_df)
+ranks <- sort(ranks, decreasing = TRUE)
+
+fg <- fgsea(pathways = hallmark_list, stats = ranks, minSize = 10, maxSize = 500)
+fg <- fg[order(fg$pval), ]
+head(fg, 10)
+
+fg_plot <- fg %>%
+  filter(padj < 0.05) %>%              # realistic threshold
+  slice_head(n = 50) %>%              
+  mutate(pathway = gsub("^HALLMARK_", "", pathway),
+         pathway = factor(pathway, levels = rev(pathway)))
+
+ggplot(fg_plot, aes(x = pathway, y = NES, fill = NES > 0)) +
+  geom_col() +
+  coord_flip() +
+  scale_fill_manual(
+    values = c("TRUE" = "#B2182B", "FALSE" = "#2166AC"),
+    labels = c("Down", "Up"),
+    name = "Enrichment"
+  ) +
+  labs(
+    x = "",
+    y = "Normalized Enrichment Score (NES)",
+    title = "Hallmark pathway enrichment (fgsea) - Myelid padj<0.05"
+  ) +
+  theme_minimal(base_size = 13)
+
+ggplot(fg_plot, aes(x = pathway, y = NES, color = NES > 0)) +
+  geom_point(size = 4) +
+  coord_flip() +
+  scale_color_manual(
+    values = c("TRUE" = "#B2182B", "FALSE" = "#2166AC"),
+    labels = c("Down", "Up"),
+    name = "Enrichment"
+  ) +
+  labs(
+    x = "",
+    y = "Normalized Enrichment Score (NES)",
+    title = "Hallmark pathway enrichment (fgsea) - Myeloid padj<0.05"
+  ) +
+  theme_minimal(base_size = 13)
+
+
+###### hallmarks cluster
+meta <- Myeloid_cells1@meta.data
+counts <- GetAssayData(Myeloid_cells1, assay = "RNA", layer = "counts")
+
+cluster <- sort(unique(meta$Myeloid_subcluster))
+
+pb_counts_cluster <- sapply(cluster, function(s) {
+  cells_s <- rownames(meta)[meta$Myeloid_subcluster == s]
+  Matrix::rowSums(counts[, cells_s, drop = FALSE])
+})
+
+
+pb_counts_cluster <- as.matrix(pb_counts_cluster)
+class(pb_counts_cluster)
+mode(pb_counts_cluster) <- "integer"
+
+colnames(pb_counts_cluster) <- cluster
+
+dim(pb_counts_cluster)   # geni x 5
+dge_2 <- DGEList(counts = pb_counts_cluster)
+
+logCPM_pb_cluster <- edgeR::cpm(dge_2, log = TRUE, prior.count = 1)
+m_hallmark <- msigdbr(species = "Homo sapiens", category = "H") #H: Hallmark
+
+hallmark_list <- m_hallmark |>
+  split(m_hallmark$gs_name) |>
+  lapply(function(df) unique(df$gene_symbol))
+
+length(hallmark_list)  # 50
+
+hallmark_names <- names(hallmark_list)
+
+gsva_par <- gsvaParam(
+  exprData = as.matrix(logCPM_pb_cluster),   # geni x cluster
+  geneSets = hallmark_list,
+  kcdf = "Gaussian",
+  minSize = 10
+)
+
+gsva_res <- gsva(gsva_par, verbose = TRUE)
+rownames(gsva_res) <- sub("^HALLMARK_", "", rownames(gsva_res))
+
+lims <- range(gsva_res, na.rm = TRUE)
+
+col_fun <- colorRamp2(
+  c(lims[1], 0, lims[2]),
+  c("#2166AC", "white", "#B2182B")
+)
+
+Heatmap(
+  as.matrix(gsva_res),
+  name = "GSVA score",
+  col = col_fun,
+  cluster_rows = TRUE,
+  cluster_columns = FALSE,
+  row_names_gp = gpar(fontsize = 9),
+  column_title = "Myeloid_subcluster",
+  column_names_rot = 0
+)
+```
+
+```{r}
+fg_plot <- fg %>%
+  filter(padj < 0.05) %>%
+  mutate(
+    pathway = gsub("^HALLMARK_", "", pathway),
+    direction = ifelse(NES > 0, "Up in Disease", "Up in Healthy")
+  )
+
+# take top 25 for each side
+fg_plot2 <- fg_plot %>%
+  group_by(direction) %>%
+  slice_max(order_by = abs(NES), n = 25) %>%
+  ungroup() %>%
+  arrange(NES) %>%
+  mutate(pathway = factor(pathway, levels = pathway))
+
+ggplot(fg_plot2, aes(x = pathway, y = NES, fill = direction)) +
+  geom_col() +
+  coord_flip() +
+  scale_fill_manual(values = c(
+    "Up in Disease" = "#B2182B",
+    "Up in Healthy" = "#2166AC"
+  )) +
+  labs(
+    x = "",
+    y = "Normalized Enrichment Score (NES)",
+    title = "Hallmark enrichment: Disease vs Healthy",
+    fill = ""
+  ) +
+  theme_minimal(base_size = 13)
+```
+
+#manual annotation
+```{r}
+M1 = c("IRF1","FCGR1A", "CXCL10", "FCGR2A", "CXCL9", "CD86", "GBP5", "STAT1", "CD38")
+M2 = c ("MRC1","MSR1","TREM2","SIGLEC1","CD163")
+
+sig_list <- list(
+  M1       = M1,
+  M2       = M2)
+
+sig_list <- lapply(sig_list, function(g) intersect(g, rownames(Myeloid_cells1)))
+
+
+## Calculate module scores
+Myeloid_cells_annot <- AddModuleScore(
+  object   = Myeloid_cells1,
+  features = sig_list,
+  name     = names(sig_list)
+)
+
+md <- Myeloid_cells_annot@meta.data
+
+new_names <- c(
+  "M11"       = "M1",
+  "M22"       = "M2"
+)
+
+to_rename <- intersect(names(new_names), colnames(md))
+colnames(md)[match(to_rename, colnames(md))] <- new_names[to_rename]
+
+Myeloid_cells_annot@meta.data <- md
+
+grep("^M1$|^M2$", colnames(Myeloid_cells_annot@meta.data), value = TRUE)
+head(Myeloid_cells_annot@meta.data[, c("M1","M2")])
+
+FeaturePlot(
+  Myeloid_cells_annot,
+  features = c("M1", "M2"),
+  reduction = "umap_myeloid",
+  ncol =2, order=TRUE
+)
+
+VlnPlot(
+  Myeloid_cells_annot,
+  features = c("M1", "M2"),
+  group.by = "sample_name",
+  pt.size = 0,
+  cols = c("red", "blue", "deeppink", "orange")
+)
+
+```
+
+#slingshot
+```{r}
+Idents(Myeloid_cells1) <- "Myeloid_subcluster"
+sce <- as.SingleCellExperiment(Myeloid_cells1)
+
+umap_name <- "UMAP_MYELOID"
+stopifnot(umap_name %in% names(reducedDims(sce)))
+
+reducedDims(sce)$umap <- reducedDims(sce)[[umap_name]]
+
+colData(sce)$Myeloid_subcluster <- factor(Myeloid_cells1$Myeloid_subcluster)
+
+sce <- slingshot(
+  sce,
+  clusterLabels = "Myeloid_subcluster",
+  reducedDim    = "umap",
+  start.clus    = "0"
+)
+
+pt <- slingPseudotime(sce)   # cells x lineages
+n_lin <- ncol(pt)
+
+colnames(pt) <- paste0("slingshot_pt_L", seq_len(n_lin))
+
+Myeloid_cells1 <- AddMetaData(Myeloid_cells1, as.data.frame(pt))
+
+w <- slingCurveWeights(sce)  # cells x lineages
+best_lin <- max.col(w, ties.method = "first")
+
+pt_best <- pt[cbind(seq_len(nrow(pt)), best_lin)]
+Myeloid_cells1$slingshot_lineage <- factor(best_lin, levels = seq_len(n_lin))
+Myeloid_cells1$slingshot_pt_best <- pt_best
+
+emb <- Embeddings(Myeloid_cells1, reduction = "umap_myeloid")
+pt1 <- Myeloid_cells1$slingshot_pt_best
+
+n_col <- 100
+cols <- viridis(n_col)
+
+pt_col <- rep("grey80", length(pt1))
+valid <- !is.na(pt1)
+pt_col[valid] <- cols[cut(pt1[valid], breaks = n_col, include.lowest = TRUE)]
+
+op <- par(no.readonly = TRUE)
+par(mar = c(5, 5, 4, 8), xpd = NA)
+
+plot(
+  emb[, 1], emb[, 2],
+  pch = 16, cex = 0.35,
+  col = pt_col,
+  xlab = "UMAP_1", ylab = "UMAP_2",
+  main = "Slingshot pseudotime (all lineages) — Myeloid cells"
+)
+
+curves <- slingCurves(sce)
+for (i in seq_along(curves)) {
+  lines(curves[[i]]$s[, 1], curves[[i]]$s[, 2],
+        lwd = 2.5, col = "black")
+}
+
+# Pseudotime legend outside the panel
+legend_vals <- pretty(range(pt1[valid]), n = 5)
+legend_cols <- cols[cut(legend_vals, breaks = n_col, include.lowest = TRUE)]
+
+legend(
+  "topright",
+  inset = c(-0.25, 0),
+  legend = round(legend_vals, 2),
+  fill   = legend_cols,
+  title  = "Pseudotime",
+  border = NA,
+  bty    = "n"
+)
+
+par(op)
+```
+
+#pathway
+```{r, fig.height=12, fig.width=10}
+meta <- Myeloid_cells1@meta.data
+counts <- GetAssayData(Myeloid_cells1, assay = "RNA", layer = "counts")
+
+samples <- sort(unique(meta$sample_name))
+
+pb_counts <- sapply(samples, function(s) {
+  cells_s <- rownames(meta)[meta$sample_name == s]
+  Matrix::rowSums(counts[, cells_s, drop = FALSE])
+})
+
+pb_counts <- as.matrix(pb_counts)
+mode(pb_counts) <- "integer"
+colnames(pb_counts) <- samples
+
+dim(pb_counts)   # genes x 4
+logCPM_pb <- cpm(pb_counts, log = TRUE, prior.count = 1)
+m_hallmark <- msigdbr(species = "Homo sapiens", category = "H") #H: Hallmark
+
+hallmark_list <- m_hallmark |>
+  split(m_hallmark$gs_name) |>
+  lapply(function(df) unique(df$gene_symbol))
+
+length(hallmark_list)  # 50
+
+hallmark_names <- names(hallmark_list)
+
+gsva_par <- gsvaParam(
+  exprData = as.matrix(logCPM_pb),   # genes x samples
+  geneSets = hallmark_list,
+  kcdf     = "Gaussian",
+  minSize  = 10
+)
+
+gsva_res <- gsva(gsva_par, verbose = TRUE)
+rownames(gsva_res) <- sub("^HALLMARK_", "", rownames(gsva_res))
+
+# range of real GSVA values
+lims <- range(gsva_res, na.rm = TRUE)
+
+# blue-white-red palette on real values
+col_fun <- colorRamp2(
+  c(lims[1], 0, lims[2]),
+  c("#2166AC", "white", "#B2182B")
+)
+
+# conditions annotation
+condition <- ifelse(colnames(gsva_res) %in% c("A","B"), "recurrence", "healthy")
+
+ha <- HeatmapAnnotation(
+  Condition = condition,
+  col = list(
+    Condition = c(
+      recurrence = "#D55E00",
+      healthy = "#009E73"
+    )
+  )
+)
+
+# heatmap GSVA raw scores
+Heatmap(
+  as.matrix(gsva_res),
+  name = "GSVA score",
+  col = col_fun,
+  top_annotation = ha,
+  cluster_rows = TRUE,
+  cluster_columns = FALSE,
+  row_names_gp = gpar(fontsize = 9),
+  column_title = "GSVA enrichment Myeloid samples",
+  column_title_gp = gpar(fontsize = 14, fontface = "bold"),
+  column_names_rot = 0
+)
+
+```
+
+```{r}
+meta <- Myeloid_cells1@meta.data
+counts <- GetAssayData(Myeloid_cells1, assay = "RNA", layer = "counts")
+
+cluster <- sort(unique(meta$Myeloid_subcluster ))
+
+pb_counts_cluster <- sapply(cluster, function(s) {
+  cells_s <- rownames(meta)[meta$Myeloid_subcluster == s]
+  Matrix::rowSums(counts[, cells_s, drop = FALSE])
+})
+
+
+pb_counts_cluster <- as.matrix(pb_counts_cluster)
+class(pb_counts_cluster)
+mode(pb_counts_cluster) <- "integer"
+colnames(pb_counts_cluster) <- cluster
+
+dim(pb_counts_cluster)   # geni x 5
+dge_2 <- DGEList(counts = pb_counts_cluster)
+
+logCPM_pb_cluster <- edgeR::cpm(dge_2, log = TRUE, prior.count = 1)
+m_hallmark <- msigdbr(species = "Homo sapiens", category = "H") #H: Hallmark
+
+hallmark_list <- m_hallmark |>
+  split(m_hallmark$gs_name) |>
+  lapply(function(df) unique(df$gene_symbol))
+
+length(hallmark_list)  # 50
+
+hallmark_names <- names(hallmark_list)
+
+gsva_par <- gsvaParam(
+  exprData = as.matrix(logCPM_pb_cluster),   # geni x cluster
+  geneSets = hallmark_list,
+  kcdf     = "Gaussian",
+  minSize  = 10
+)
+
+gsva_res <- gsva(gsva_par, verbose = TRUE)
+rownames(gsva_res) <- sub("^HALLMARK_", "", rownames(gsva_res))
+# Z-score per pathway
+gsva_z <- t(scale(t(as.matrix(gsva_res))))
+
+# blue-white-red palette
+col_fun <- colorRamp2(
+  c(-2, 0, 2),
+  c("#2166AC", "white", "#B2182B")
+)
+
+Heatmap(
+  gsva_z,
+  name = "Z-score",
+  col = col_fun,
+  cluster_rows = TRUE,
+  cluster_columns = FALSE,
+  row_names_gp = gpar(fontsize = 9),
+  column_title = "Myeloid_subcluster",
+  column_names_rot = 0
+)
+```
+
+#statistic pathway Myeloid
+```{r, fig.height=8,fig.width=8}
+meta <- Myeloid_cells1@meta.data
+counts <- GetAssayData(Myeloid_cells1, assay = "RNA", layer = "counts")
+
+cluster <- sort(unique(meta$Myeloid_subcluster))
+
+pb_counts_cluster <- sapply(cluster, function(s) {
+  cells_s <- rownames(meta)[meta$Myeloid_subcluster == s]
+  Matrix::rowSums(counts[, cells_s, drop = FALSE])
+})
+
+pb_counts_cluster <- as.matrix(pb_counts_cluster)
+mode(pb_counts_cluster) <- "integer"
+colnames(pb_counts_cluster) <- cluster
+
+dge_2 <- DGEList(counts = pb_counts_cluster)
+logCPM_pb_cluster <- edgeR::cpm(dge_2, log = TRUE, prior.count = 1)
+
+m_hallmark <- msigdbr(species = "Homo sapiens", category = "H")
+
+hallmark_list <- m_hallmark |>
+  split(m_hallmark$gs_name) |>
+  lapply(function(df) unique(df$gene_symbol))
+
+gsva_par <- gsvaParam(
+  exprData = as.matrix(logCPM_pb_cluster),
+  geneSets = hallmark_list,
+  kcdf = "Gaussian",
+  minSize = 10
+)
+
+gsva_res <- gsva(gsva_par, verbose = TRUE)
+rownames(gsva_res) <- sub("^HALLMARK_", "", rownames(gsva_res))
+
+# filter: multi-variable pathway between clusters
+pathway_var <- apply(gsva_res, 1, var, na.rm = TRUE)
+pathway_var <- sort(pathway_var, decreasing = TRUE)
+
+top_n <- 20
+top_pathways <- names(pathway_var)[1:top_n]
+
+gsva_top <- gsva_res[top_pathways, , drop = FALSE]
+
+lims <- range(gsva_top, na.rm = TRUE)
+
+col_fun <- colorRamp2(
+  c(lims[1], 0, lims[2]),
+  c("#2166AC", "white", "#B2182B")
+)
+
+Heatmap(
+  as.matrix(gsva_top),
+  name = "GSVA score",
+  col = col_fun,
+  cluster_rows = TRUE,
+  cluster_columns = FALSE,
+  row_names_gp = gpar(fontsize = 9),
+  column_title = "Myeloid_subcluster",
+  column_names_rot = 0
+)
+```
+

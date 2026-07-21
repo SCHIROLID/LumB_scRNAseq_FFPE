@@ -1,0 +1,1266 @@
+---
+title: "Download of metabric data"
+output: html_document
+date: "2026-05-21"
+---
+# Install Bioconductor
+
+```{r}
+if (!requireNamespace("BiocManager", quietly = TRUE))
+  install.packages("BiocManager")
+BiocManager::install("cBioPortalData")
+
+library(cBioPortalData)
+```
+
+# Connection to the portal
+
+```{r}
+cbio <- cBioPortal()
+```
+
+# Download METABRIC (BRCA)
+
+```{r}
+metabric_Breast <- cBioDataPack("brca_metabric")
+```
+
+# View the first few rows of data
+
+```{r}
+head(colData(metabric_Breast))
+```
+
+# clinical data
+
+```{r}
+clinical <- colData(metabric_Breast)
+clinical <- as.data.frame(colData(metabric_Breast))
+```
+
+# Quick check
+
+```{r}
+dim(clinical)
+head(clinical)
+colnames(clinical)
+```
+
+# Expression
+
+```{r}
+expr_Breast <- assay(metabric_Breast)
+```
+---
+title: "PAM50 in metabrick"
+Recommended R package: genefu
+
+The genefu package implements PAM50 and allows you to assign subtypes directly to a dataset.
+---
+
+```{r}
+install.packages("BiocManager")
+BiocManager::install("genefu")
+
+library(genefu)
+```
+
+Data Preparation
+
+Suppose you have the expression data in a matrix:
+
+```{r}
+expr_Breast # row = genes, column = patients
+```
+
+# PAM50 application
+
+```{r}
+data(pam50) # dataset included in genefu, contains PAM50 centroids
+
+pam50_result <- intrinsic.cluster.predict(
+  sbt.model = pam50,         # PAM50 model
+  data = expr_Breast,           # expression matrix
+  annot = NULL,              # optional, patient annotations e.g. data.frame(Gene.symbol = rownames(expr))
+  do.mapping = TRUE          # automatically map genes if possible
+)
+# Warning in geneid.map(geneid1 = gid, data1 = data, geneid2 = centroids.gid, ): no gene ids in common! Error in dimnames(centroids.map) <- *vtmp* : length of 'dimnames' [1] does not match array extension
+
+head(rownames(expr_Breast))
+# must be of the type: ESR1, ERBB2, PGR, ...
+
+# Create the annotation (REQUIRED)
+annot_PAM50 <- data.frame(
+  Gene.symbol = rownames(expr_Breast),
+  row.names = rownames(expr_Breast),
+  stringsAsFactors = FALSE
+)
+# Error in data.frame(Gene.symbol = rownames(expr_Breast), row.names = rownames(expr_Breast), : duplicate row.names: CACNA1C, PALM2AKAP2
+
+# Collapse duplicated genes
+
+## Standard method on microarrays: average of the probes or probes with higher variance. I recommend the average (more stable).
+
+# Collapsing duplicate genes
+library(dplyr)
+
+expr_Breast_df <- as.data.frame(expr_Breast)
+expr_Breast_df$Gene <- rownames(expr_Breast_df)
+
+expr_Breast_unique <- expr_Breast_df %>%
+  group_by(Gene) %>%
+  summarise(across(where(is.numeric), \(x) mean(x, na.rm = TRUE))) %>%
+  as.data.frame()
+
+rownames(expr_Breast_unique) <- expr_Breast_unique$Gene
+expr_Breast_unique$Gene <- NULL
+#Control:
+
+any(duplicated(rownames(expr_Breast_unique)))
+# must be FALSE
+
+dim(expr_Breast_unique)
+# ~20000 genes x ~2173 samples
+```
+
+```{r}
+annot_PAM50 <- data.frame(
+  Gene.symbol = rownames(expr_Breast_unique),
+  row.names = rownames(expr_Breast_unique),
+  stringsAsFactors = FALSE
+)
+
+expr_centered <- sweep(
+  expr_Breast_unique,
+  1,
+  rowMeans(expr_Breast_unique),
+  "-"
+)
+```
+
+Load packages
+
+```{r}
+BiocManager::install ("org.Hs.eg.db")
+library(org.Hs.eg.db)
+library(AnnotationDbi)
+
+```
+Create Entrez vector
+
+Assuming that:
+
+rownames(expr_centered) = gene SYMBOL
+
+annot_PAM50$Gene.symbol = gene SYMBOL
+```{r}
+entrez <- mapIds(
+  org.Hs.eg.db,
+  keys = rownames(expr_centered),
+  column = "ENTREZID",
+  keytype = "SYMBOL",
+  multiVals = "first"
+)
+
+# Fast check
+head(entrez)
+sum(is.na(entrez))
+
+
+# If they're not all NA, you're good to go. 
+```
+
+CRITICAL Verification (before PAM50)
+
+```{r}
+intersect(
+  rownames(expr_centered),
+  pam50.robust$centroids.map$Gene.Symbol
+)
+#NULL
+
+```
+Because the intersect was NULL
+
+PAM50 uses "canonical" Gene.Symbols (main HGNCs).
+You have many non-PAM50 symbols, including:
+
+antisense: A1BG.AS1
+
+lncRNA
+
+non-canonical aliases
+
+But most importantly: you never verified the correct intersect after uploading pam50.robust.
+
+Let's do it right now.
+
+Correct procedure (SIMPLE)
+Upload PAM50
+
+```{r}
+library(genefu)
+data(pam50.robust)
+
+```
+
+Control:
+
+```{r}
+head(pam50.robust$centroids.map$Gene.Symbol)
+#NULL
+
+```
+
+Your pam50.robust exists correctly and contains:
+
+centroids → 50x5 matrix (PAM50 centroids)
+
+centroids.map → data frame with 50 genes and their Entrez IDs
+
+Important note: There is no Gene.Symbol column, but you have:
+
+centroids.map$probe
+centroids.map$probe.centroids
+centroids.map$EntrezGene.ID
+
+So, for METABRIC, we will use probe.centroids as the canonical Gene.Symbol.
+
+Final procedure for PAM50 METABRIC
+
+Your expr_centered already have rownames in SYMBOL, so:
+
+Remove any suffixes (e.g., .AS1) from the symbols
+```{r}
+rownames(expr_centered) <- sub("\\..*$", "", rownames(expr_centered))
+
+```
+
+Warning: non-unique values when setting 'row.names': ‘A1BG’, ‘A2M’, ‘AATK’, ‘ABCA9’, ‘ABCC5’, ‘ABHD14A’, ‘ACTA2’, ‘ACTN1’, ‘ACVR2B’, ‘ADAMTS19’, ‘ADAMTS9’, ‘ADAMTSL4’, ‘ADARB2’, ‘ADIPOQ’, ‘ADORA2A’, ‘ADPGK’, ‘AFAP1’, ‘AGAP1’, ‘AGAP2’, ‘AGBL1’, ‘AGBL4’, ‘AGBL5’, ‘ALDH1L1’, ‘ALKBH3’, ‘ALMS1’, ‘ANKHD1’, ‘ANKRD44’, ‘ANO1’, ‘AOAH’, ‘AP4B1’, ‘APCDD1L’, ‘APITD1’, ‘APOA1’, ‘APOBEC3B’, ‘APOC4’, ‘AQP4’, ‘ARHGAP19’, ‘ARHGAP26’, ‘ARHGAP31’, ‘ARHGAP5’, ‘ARHGEF26’, ‘ARHGEF3’, ‘ARHGEF38’, ‘ARHGEF7’, ‘ARHGEF9’, ‘ARMC2’, ‘ARPC4’, ‘ASB16’, ‘ASH1L’, ‘ATP11A’, ‘ATP13A3’, ‘ATP13A4’, ‘ATP13A5’, ‘ATP2B2’, ‘ATP5J2’, ‘ATP6V0E2’, ‘ATP6V1G2’, ‘B4GALT4’, ‘BACH1’, ‘BAIAP2’, ‘BCDIN3D’, ‘BCL2L2’, ‘BDNF’, ‘BHLHE40’, ‘BIVM’, ‘BLOC1S5’, ‘BOK’, ‘BOLA3’, ‘BRWD1’, ‘BSN’, ‘BTG2’, ‘BZRAP1’, ‘C10orf71’, ‘C1QTNF1’, ‘C1QTNF9B’, ‘C1RL’, ‘C21orf91’, ‘C7orf55’, ‘C8orf44’, ‘C9orf135’, ‘CACNA1C’, ‘CACNA1G’, ‘CACNA2D3’, ‘CACTIN’, ‘CADM2’, ‘CALML3’, ‘CAPN10’, ‘CBR3’, ‘CCDC13’, ‘CCDC148’, ‘CCDC169’, ‘CCDC183’, ‘CCL15’, ‘CCND2’, ‘CCNT2’, ‘CD27’, ‘CD81’, ‘CDIPT’, ‘CDKN2B’, ‘CEBPA’, ‘CECR5’, ‘CELF2’, ‘CERS6’, ‘CFLAR’, ‘CHKB’, ‘CHL1’, ‘CHODL’, ‘CHRM3’, ‘CHURC1’, ‘CIRBP’, ‘CKLF’, ‘CKMT2’, ‘CLDN10’, ‘CLRN1’, ‘CLSTN2’, ‘CLYBL’, ‘CNTFR’, ‘CNTN4’, ‘COL18A1’, ‘COL4A2’, ‘COMMD3’, ‘CORO7’, ‘COX10’, ‘CPB2’, ‘CPEB2’, ‘CRHR1’, ‘CRYM’, ‘CSNK1G2’, ‘CSTF3’, ‘CTBP1’, ‘CYP1B1’, ‘DAB1’, ‘DACT3’, ‘DAOA’, ‘DBH’, ‘DCTN1’, ‘DDX11’, ‘DDX26B’, ‘DDX39B’, ‘DENND5B’, ‘DGUOK’, ‘DHRS4’, ‘DIAPH2’, ‘DIAPH3’, ‘DICER1’, ‘DIO2’, ‘DIP2A’, ‘DISC1’, ‘DLEU7’, ‘DLG1’, ‘DLG3’, ‘DLG5’, ‘DLGAP1’, ‘DLX6’, ‘DNAH17’, ‘DNAJB8’, ‘DNAJC25’, ‘DNAJC27’, ‘DNAJC3’, ‘DNAJC9’, ‘DNM3’, ‘DNMBP’, ‘DOCK4’, ‘DOCK9’, ‘DPH6’, ‘DPP10’, ‘DPYD’, ‘DSCAM’, ‘DYX1C1’, ‘EDNRB’, ‘EDRF1’, ‘EEF1E1’, ‘EFCAB14’, ‘EFCAB6’, ‘EGFLAM’, ‘EGFR’, ‘EHHADH’, ‘EIF1AX’, ‘EIF2B5’, ‘EIF3J’, ‘ELMO1’, ‘ELOVL2’, ‘EMC3’, ‘ENO1’, ‘ENOX1’, ‘ENTPD1’, ‘ENTPD3’, ‘EPB41L4A’, ‘EPHA1’, ‘EPN2’, ‘EPPIN’, ‘ERCC6’, ‘ERI3’, ‘ERICH1’, ‘ERVV’, ‘EVX1’, ‘EXTL3’, ‘EZR’, ‘F10’, ‘F11’, ‘FAM13A’, ‘FAM170B’, ‘FAM181A’, ‘FAM212B’, ‘FAM2 ... <truncated>
+Error in `.rowNamesDF<-`(x, value = value) : 
+  'row.names' duplicate they are not allowed
+# resolution of the problem
+
+```{r}
+library(dplyr)
+
+expr_centered_df <- expr_centered %>%
+  tibble::rownames_to_column("gene_id") %>%
+  mutate(gene = sub("\\..*$", "", gene_id)) %>%
+  group_by(gene) %>%
+  summarise(across(where(is.numeric), mean)) %>%
+  as.data.frame()
+
+rownames(expr_centered_df) <- expr_centered_df$gene
+expr_centered_df$gene <- NULL
+```
+  
+ Check overlap with PAM50
+
+```{r}
+pam50_genes <- pam50.robust$centroids.map$probe.centroids
+
+overlap <- intersect(rownames(expr_centered_df), pam50_genes)
+length(overlap)  # attesi ~45-50
+overlap
+
+```
+
+Filter only PAM5 genes
+
+```{r}
+expr_centered_pam50 <- expr_centered_df[rownames(expr_centered_df) %in% pam50_genes, ]
+expr_centered_df <- expr_centered_df[rownames(expr_centered_df) %in% pam50_genes, ]
+
+```
+
+Create annotation PAM50
+
+```{r}
+library(org.Hs.eg.db)
+library(AnnotationDbi)
+
+entrez <- AnnotationDbi::mapIds(
+  org.Hs.eg.db,
+  keys = rownames(expr_centered_pam50),
+  column = "ENTREZID",
+  keytype = "SYMBOL",
+  multiVals = "first"
+)
+
+annot_PAM50 <- data.frame(
+  probe = rownames(expr_centered_df),         # the name of the genes
+  EntrezGene.ID = AnnotationDbi::mapIds(
+    org.Hs.eg.db,
+    keys = rownames(expr_centered_df),
+    column = "ENTREZID",
+    keytype = "SYMBOL",
+    multiVals = "first"
+  ),
+  stringsAsFactors = FALSE
+)
+
+```
+
+Run molecular.subtyping without mapping
+
+Because the rownames are already SYMBOL, so do.mapping = FALSE:
+
+```{r}
+library(genefu)
+
+# use only genes that actually match PAM50
+pam50_genes <- pam50.robust$centroids.map$probe.centroids
+expr_centered_df <- expr_centered[rownames(expr_centered_df) %in% pam50_genes, ]
+annot_PAM50 <- annot_PAM50[annot_PAM50$probe %in% pam50_genes, ]
+
+# diagnostic check
+length(intersect(rownames(expr_centered_df), pam50.robust$centroids.map$probe.centroids))
+
+# NA Control: Remove any genes without Entrez:
+keep <- !is.na(annot_PAM50$EntrezGene.ID)
+expr_centered_df <- expr_centered_df[keep, ]
+annot_PAM50 <- annot_PAM50[keep, ]
+
+```
+
+using the pam50_genes obtained from the metabrick overlap
+```{r}
+# Filter expression for present genes
+expr_overlap <- expr_centered_df[rownames(expr_centered_df) %in% overlap, ]
+
+# Filter PAM50 centroids for the same genes
+centroids_overlap <- pam50.robust$centroids[overlap, ]
+
+```
+
+Calculate correlation with centroids
+
+Each METABRIC sample is compared to the PAM50 centroids using Spearman correlation.
+
+```{r}
+# Transpose the expression because the centroids are genes x subtype
+expr_t <- t(expr_overlap)
+
+# Calculate the Spearman correlation with each centroid
+cor_matrix <- sapply(1:ncol(centroids_overlap), function(i) {
+  apply(expr_t, 1, function(sample_expr) {
+    cor(sample_expr, centroids_overlap[, i], method = "spearman")
+  })
+})
+
+colnames(cor_matrix) <- colnames(centroids_overlap)
+
+```
+
+Assign the subtype “approximate”
+```{r}
+pam50_approx_subtype <- apply(cor_matrix, 1, function(x) {
+  names(which.max(x))
+})
+
+```
+
+Build the PAM50 with metabrick
+```{r}
+pam50_metabrick <- data.frame(
+  PAM50_subtype_approx = pam50_approx_subtype,
+  cor_matrix
+)
+
+```
+
+Check the sample identifier
+
+In METABRIC, clinical data usually has a PatientID or similar column.
+
+Your pam50_metabrick has the sample names as rownames, e.g., MB-0101, MB-0102, etc.
+```{r}
+head(rownames(pam50_metabrick))
+head(clinical$PATIENT_ID)
+
+```
+
+Check for duplicates or missing samples
+```{r}
+sum(duplicated(pam50_metabrick$PatientID))
+sum(!pam50_metabrick$PatientID %in% clinical$PATIENT_ID)
+
+```
+
+Merge dataset
+```{r}
+# bring the IDs into a column
+pam50_metabrick$PATIENT_ID <- rownames(pam50_metabrick)
+
+merged_data <- merge(
+  pam50_metabrick,
+  clinical,
+  by = "PATIENT_ID",
+  all.x = TRUE   # keeps all PAM50 samples
+)
+
+```
+---
+title: "Validation of cluster genes 2-3-4"
+---
+#Genes Cluster
+```{r}
+genes_cluster4 <- c("ANP32E", "ARL6IP1", "BIRC5", "CALM2", "CDC25B", "CENPF", "CENPH", "CKS2", "COX8A", "DEPDC1", "ELP6", "EME1", "FIGNL1", "GGCT", "GNA11", "HMMR", "INCENP", "KBTBD2", "KIF20A", "LBR", "LMNB1", "LMO7", "METTL7A", "MT2A", "NDE1", "NDUFAF3", "NUCKS1", "NUDT1", "ORC6", "PCNA", "PPM1D", "PRC1", "PTMS", "PTTG1", "RBM23", "RNFT2", "SKA1", "STMN1", "TIMELESS", "TMEM160", "TRIM59", "TUBB", "WDHD1", "XRCC3", "YBX2", "ZNF318")
+
+genes_cluster3 <- c("ADRB2", "ANGPTL2", "APOC1", "C3", "C9orf72", "CDH5", "COL15A1", "COL4A1", "COL5A3", "CTSB", "DAPK1", "EGFL7", "EPSTI1", "ESAM", "ETS2", "FCGBP", "FPR3", "G0S2", "GAS7", "GSN", "IGFBP7", "LAMA4", "LMO2", "MAP4K4", "MCAM", "NID1", "NNMT", "OLR1", "RFTN1", "RNASE1", "S100A4", "SFMBT2", "SLC17A5", "SPARC", "SPARCL1", "STAB1", "VIM", "VWF") #ho dovuto cambiare un alias e cancellare i geni PECAM e ADGRL4
+
+genes_cluster2 <- c("CALML4", "CEP41", "FAM183A", "DNAH7", "DTL", "FAM111B", "IL17RB", "LRRC26", "MSH6", "MYBL2", "PSENEN", "RIBC2", "TOP3A", "XRCC3") #cambiare un alias
+
+genes_cluster4_down <- c("COX8A", "ELP6", "FIGNL1", "WDHD1", "YBX2", "GNA11", "KBTBD2", "METTL7A", "MT2A", "NDUFAF3", "NUDT1", "ORC6", "PCNA", "PPM1D", "TIMELESS", "XRCC3")
+
+genes_cluster4_up <- c("CALM2", "HMMR", "KIF20A", "LMNB1", "PRC1", "PTTG1", "TRIM59")
+
+genes_cluster3_down <- c("ADRB2", "ADGRL4", "ANGPTL2", "C9orf72", "CDH5", "COL15A1", "COL4A1", "DAPK1", "EGFL7", "ESAM", "ETS2", "FCGBP", "GAS7", "GSN", "IGFBP7", "LAMA4", "LMO2", "MAP4K4", "MCAM", "NID1", "NNMT", "OLR1", "RFTN1", "SLC17A5", "SPARCL1", "STAB1", "VIM", "VWF")
+
+genes_cluster2_down <- c("CALML4", "CEP41", "CFAP144", "LRRC26", "XRCC3")
+```
+
+🔹 Clean and align genes
+
+First thing: make sure the genes exist in METABRIC.
+```{r}
+genes_cluster4 <- intersect(genes_cluster4, rownames(expr_Breast))
+length(genes_cluster4)
+
+genes_cluster3 <- intersect(genes_cluster3, rownames(expr_Breast))
+length(genes_cluster3)
+
+genes_cluster2 <- intersect(genes_cluster2, rownames(expr_Breast))
+length(genes_cluster2)
+
+genes_cluster4_pseudobulk <- intersect(genes_cluster4_pseudobulk, rownames(expr_Breast))
+length(genes_cluster4_pseudobulk)
+
+genes_cluster4_down <- intersect(genes_cluster4_down, rownames(expr_Breast))
+length(genes_cluster4_down)
+
+genes_cluster4_up <- intersect(genes_cluster4_up, rownames(expr_Breast))
+length(genes_cluster4_up)
+
+genes_cluster3_down <- intersect(genes_cluster3_down, rownames(expr_Breast))
+length(genes_cluster3_down)
+
+genes_cluster2_down <- intersect(genes_cluster2_down, rownames(expr_Breast))
+length(genes_cluster2_down)
+```
+
+🔹 Calculate the score (correct method)
+
+Use ssGSEA with GSVA
+```{r}
+library(GSVA)
+
+gene_sets4 <- list(C4 = genes_cluster4)
+gene_sets3 <- list(C3 = genes_cluster3)
+gene_sets2 <- list(C2 = genes_cluster2)
+gene_sets4down <- list(C4down = genes_cluster4_down)
+gene_sets4up <- list(C4up = genes_cluster4_up)
+gene_sets3down <- list(C3down = genes_cluster3_down)
+gene_sets2down <- list(C2down = genes_cluster2_down)
+
+#Aggregate the duplicate (using media)
+expr_Breast <- aggregate(expr_Breast,
+                         by = list(Gene = rownames(expr_Breast)),
+                         FUN = mean)
+
+rownames(expr_Breast) <- expr_Breast$Gene
+expr_Breast <- expr_Breast[, -1]
+
+param4 <- gsvaParam(
+  exprData = as.matrix(expr_Breast),
+  geneSets = gene_sets4,
+  kcdf = "Gaussian"
+)
+
+param3 <- gsvaParam(
+  exprData = as.matrix(expr_Breast),
+  geneSets = gene_sets3,
+  kcdf = "Gaussian"
+)
+
+param2 <- gsvaParam(
+  exprData = as.matrix(expr_Breast),
+  geneSets = gene_sets2,
+  kcdf = "Gaussian"
+)
+
+param4down <- gsvaParam(
+  exprData = as.matrix(expr_Breast),
+  geneSets = gene_sets4down,
+  kcdf = "Gaussian"
+)
+
+param4up <- gsvaParam(
+  exprData = as.matrix(expr_Breast),
+  geneSets = gene_sets4up,
+  kcdf = "Gaussian"
+)
+
+param3down <- gsvaParam(
+  exprData = as.matrix(expr_Breast),
+  geneSets = gene_sets3down,
+  kcdf = "Gaussian"
+)
+
+param2down <- gsvaParam(
+  exprData = as.matrix(expr_Breast),
+  geneSets = gene_sets2down,
+  kcdf = "Gaussian"
+)
+res4 <- gsva(param4)
+res3 <- gsva(param3)
+res2 <- gsva(param2)
+res4down <- gsva(param4down)
+res4up <- gsva(param4up)
+res3down <- gsva(param3down)
+res2down <- gsva(param2down)
+
+score_C4 <- as.numeric(res4[1, ])
+score_C3 <- as.numeric(res3[1, ])
+score_C2 <- as.numeric(res2[1, ])
+score_C4down <- as.numeric(res4down[1, ])
+score_C4up <- as.numeric(res4up[1, ])
+score_C3down <- as.numeric(res3down[1, ])
+score_C2down <- as.numeric(res2down[1, ])
+
+names(score_C4down) <- colnames(res4down)
+names(score_C4up) <- colnames(res4up)
+names(score_C3down) <- colnames(res3down)
+names(score_C2down) <- colnames(res2down)
+```
+
+🔹 Quick check (always do it)
+```{r}
+hist(score_C4)
+hist(score_C3)
+hist(score_C2)
+hist(score_C4down)
+hist(score_C4up)
+hist(score_C3down)
+hist(score_C2down)
+
+```
+
+#CLUSTER4down 
+🔥 PREPARATION
+✔ add score C4down (aligned!)
+```{r}
+merged_data$score_C4down <- score_C4down[match(merged_data$SAMPLE_ID, names(score_C4down))]
+```
+
+✔ normalization stage
+```{r}
+merged_data$stage_simple <- ifelse(merged_data$TUMOR_STAGE %in% c("2","II",2), "2",
+                           ifelse(merged_data$TUMOR_STAGE %in% c("3","III",3), "3", NA))
+```
+
+✔ cleaning (IMPORTANT)
+```{r}
+merged_data <- merged_data[
+  complete.cases(merged_data[, c("OS_MONTHS","OS_STATUS","score_C4down",
+                                "PAM50_subtype_approx","stage_simple")]),
+]
+```
+
+🔥 INDEX CREATION
+```{r}
+idx_LumA_s2    <- merged_data$PAM50_subtype_approx == "LumA" & merged_data$stage_simple == "2"
+idx_LumA_s2_3  <- merged_data$PAM50_subtype_approx == "LumA" & merged_data$stage_simple %in% c("2","3")
+
+idx_LumB_s2   <- merged_data$PAM50_subtype_approx == "LumB" & merged_data$stage_simple == "2"
+idx_LumB_s2_3  <- merged_data$PAM50_subtype_approx == "LumB" & merged_data$stage_simple %in% c("2","3")
+
+idx_LumAB_s2   <- merged_data$PAM50_subtype_approx %in% c("LumA","LumB") & merged_data$stage_simple == "2"
+
+idx_LumAB_s2_3 <- merged_data$PAM50_subtype_approx %in% c("LumA","LumB") & merged_data$stage_simple %in% c("2","3")
+```
+
+🔥 KM FUNCTION 
+```{r}
+library(survival)
+library(survminer)
+
+merged_data$OS_EVENT <- ifelse(
+  merged_data$OS_STATUS == "1:DECEASED",
+  1,
+  0
+)
+
+run_KM <- function(df, title) {
+
+  if(nrow(df) < 20) {
+    print(paste("Too few samples:", title))
+    return(NULL)
+  }
+
+  df$group <- ifelse(
+    df$score_C4down > median(df$score_C4down, na.rm = TRUE),
+    "High",
+    "Low"
+  )
+
+  fit <- survfit(
+    Surv(OS_MONTHS, OS_EVENT) ~ group,
+    data = df
+  )
+
+  ggsurvplot(
+    fit,
+    data = df,
+    pval = TRUE,
+    risk.table = TRUE,
+    conf.int = TRUE,
+    title = title
+  )
+}
+```
+
+🔥 KM FOR  ALL GROUP
+```{r}
+run_KM(merged_data[idx_LumA_s2, ],   "LumA Stage 2")
+run_KM(merged_data[idx_LumA_s2_3, ], "LumA Stage 2+3")
+
+run_KM(merged_data[idx_LumB_s2, ],   "LumB Stage 2")
+run_KM(merged_data[idx_LumB_s2_3, ], "LumB Stage 2+3")
+
+run_KM(merged_data[idx_LumAB_s2, ],   "LumA+B Stage 2")
+run_KM(merged_data[idx_LumAB_s2_3, ], "LumA+B Stage 2+3")
+```
+
+🔥 COX (INDEPENDENCE)
+```{r}
+merged_data$OS_STATUS <- as.numeric(as.character(merged_data$OS_STATUS))
+
+run_cox <- function(df) {
+  coxph(
+    Surv(OS_MONTHS, OS_STATUS) ~ score_C4down + AGE_AT_DIAGNOSIS + GRADE,
+    data = df
+  )
+}
+```
+
+```{r}
+cox_A2     <- run_cox(merged_data[idx_LumA_s2, ])
+cox_A2_3   <- run_cox(merged_data[idx_LumA_s2_3, ])
+
+cox_B2     <- run_cox(merged_data[idx_LumB_s2, ])
+cox_B2_3   <- run_cox(merged_data[idx_LumB_s2_3, ])
+
+cox_AB2    <- run_cox(merged_data[idx_LumAB_s2, ])
+cox_AB2_3  <- run_cox(merged_data[idx_LumAB_s2_3, ])
+```
+
+📊 FOREST PLOT
+```{r}
+ggforest(cox_A2, data = merged_data[idx_LumA_s2, ])
+ggforest(cox_B2, data = merged_data[idx_LumB_s2, ])
+ggforest(cox_AB2, data = merged_data[idx_LumAB_s2, ])
+ggforest(cox_A2_3, data = merged_data[idx_LumA_s2_3, ])
+ggforest(cox_B2_3, data = merged_data[idx_LumB_s2_3, ])
+ggforest(cox_AB2_3, data = merged_data[idx_LumAB_s2_3, ])
+```
+
+#CLUSTER4up
+subscribe the previous file with the new data. If you want, you can give it a unique name. It's your choice.
+
+🔥 PREPARATION
+✔ add score C4up (aligned!)
+```{r}
+merged_data$score_C4up <- score_C4up[match(merged_data$SAMPLE_ID, names(score_C4up))]
+```
+
+✔ normalization stage
+```{r}
+merged_data$stage_simple <- ifelse(merged_data$TUMOR_STAGE %in% c("2","II",2), "2",
+                           ifelse(merged_data$TUMOR_STAGE %in% c("3","III",3), "3", NA))
+```
+
+✔ cleaning (IMPORTANT)
+```{r}
+merged_data <- merged_data[
+  complete.cases(merged_data[, c("OS_MONTHS","OS_STATUS","score_C4up",
+                                "PAM50_subtype_approx","stage_simple")]),
+]
+```
+
+🔥 INDEX CREATION
+```{r}
+idx_LumA_s2    <- merged_data$PAM50_subtype_approx == "LumA" & merged_data$stage_simple == "2"
+idx_LumA_s2_3  <- merged_data$PAM50_subtype_approx == "LumA" & merged_data$stage_simple %in% c("2","3")
+
+idx_LumB_s2    <- merged_data$PAM50_subtype_approx == "LumB" & merged_data$stage_simple == "2"
+idx_LumB_s2_3  <- merged_data$PAM50_subtype_approx == "LumB" & merged_data$stage_simple %in% c("2","3")
+
+idx_LumAB_s2   <- merged_data$PAM50_subtype_approx %in% c("LumA","LumB") & merged_data$stage_simple == "2"
+
+idx_LumAB_s2_3 <- merged_data$PAM50_subtype_approx %in% c("LumA","LumB") & merged_data$stage_simple %in% c("2","3")
+```
+
+🔥 KM FUNCTION
+```{r}
+library(survival)
+library(survminer)
+
+merged_data$OS_EVENT <- ifelse(merged_data$OS_STATUS == "1:DECEASED", 1, 0)
+
+merged_data$OS_STATUS <- ifelse(merged_data$OS_STATUS > 0, 1, 0)
+
+run_KM <- function(df, title) {
+  
+  if(nrow(df) < 20) {
+    print(paste("Too few samples:", title))
+    return(NULL)
+  }
+  
+  df$group <- ifelse(df$score_C4up > median(df$score_C4up, na.rm = TRUE), "High", "Low")
+  
+  fit <- survfit(Surv(OS_MONTHS, OS_EVENT) ~ group, data = df)
+  
+  ggsurvplot(
+    fit,
+    data = df,
+    pval = TRUE,
+    risk.table = TRUE,
+    conf.int = TRUE,
+    title = title
+  )
+}
+```
+
+🔥 KM FOR ALL GROUP
+```{r}
+run_KM(merged_data[idx_LumA_s2, ],   "LumA Stage 2")
+run_KM(merged_data[idx_LumA_s2_3, ], "LumA Stage 2+3")
+
+run_KM(merged_data[idx_LumB_s2, ],   "LumB Stage 2")
+run_KM(merged_data[idx_LumB_s2_3, ], "LumB Stage 2+3")
+
+run_KM(merged_data[idx_LumAB_s2, ],   "LumA+B Stage 2")
+run_KM(merged_data[idx_LumAB_s2_3, ], "LumA+B Stage 2+3")
+```
+
+🔥 4. COX (INDEPENDENCE)
+```{r}
+run_cox <- function(df) {
+  coxph(
+    Surv(OS_MONTHS, OS_EVENT) ~ score_C4up + AGE_AT_DIAGNOSIS + GRADE,
+    data = df
+  )
+}
+```
+
+```{r}
+cox_A2     <- run_cox(merged_data[idx_LumA_s2, ])
+cox_A2_3   <- run_cox(merged_data[idx_LumA_s2_3, ])
+
+cox_B2     <- run_cox(merged_data[idx_LumB_s2, ])
+cox_B2_3   <- run_cox(merged_data[idx_LumB_s2_3, ])
+
+cox_AB2    <- run_cox(merged_data[idx_LumAB_s2, ])
+cox_AB2_3  <- run_cox(merged_data[idx_LumAB_s2_3, ])
+```
+
+📊 FOREST PLOT
+```{r}
+ggforest(cox_A2, data = merged_data[idx_LumA_s2, ])
+ggforest(cox_B2, data = merged_data[idx_LumB_s2, ])
+ggforest(cox_AB2, data = merged_data[idx_LumAB_s2, ])
+ggforest(cox_A2_3, data = merged_data[idx_LumA_s2_3, ])
+ggforest(cox_B2_3, data = merged_data[idx_LumB_s2_3, ])
+ggforest(cox_AB2_3, data = merged_data[idx_LumAB_s2_3, ])
+```
+
+#CLUSTER3down
+subscribe the previous file with the new data. If you want, you can give it a unique name. It's your choice.
+
+🔥 PREPARATION
+✔ add score C3down (aligned!)
+```{r}
+merged_data$score_C3down <- score_C3down[match(merged_data$SAMPLE_ID, names(score_C3down))]
+```
+
+✔ normalization stage
+```{r}
+merged_data$stage_simple <- ifelse(merged_data$TUMOR_STAGE %in% c("2","II",2), "2",
+                           ifelse(merged_data$TUMOR_STAGE %in% c("3","III",3), "3", NA))
+```
+
+✔ cleaning (IMPORTANT)
+```{r}
+merged_data <- merged_data[
+  complete.cases(merged_data[, c("OS_MONTHS","OS_STATUS","score_C3down",
+                                "PAM50_subtype_approx","stage_simple")]),
+]
+```
+
+🔥 1. INDEX CREATION
+```{r}
+idx_LumA_s2    <- merged_data$PAM50_subtype_approx == "LumA" & merged_data$stage_simple == "2"
+idx_LumA_s2_3  <- merged_data$PAM50_subtype_approx == "LumA" & merged_data$stage_simple %in% c("2","3")
+
+idx_LumB_s2    <- merged_data$PAM50_subtype_approx == "LumB" & merged_data$stage_simple == "2"
+idx_LumB_s2_3  <- merged_data$PAM50_subtype_approx == "LumB" & merged_data$stage_simple %in% c("2","3")
+
+idx_LumAB_s2   <- merged_data$PAM50_subtype_approx %in% c("LumA","LumB") & merged_data$stage_simple == "2"
+
+idx_LumAB_s2_3 <- merged_data$PAM50_subtype_approx %in% c("LumA","LumB") & merged_data$stage_simple %in% c("2","3")
+```
+
+🔥 2. FUNZIONE KM (NO ERRORI)
+```{r}
+library(survival)
+library(survminer)
+
+
+merged_data$OS_EVENT <- ifelse(merged_data$OS_STATUS == "1:DECEASED", 1, 0)
+
+merged_data$OS_STATUS <- ifelse(merged_data$OS_STATUS > 0, 1, 0)
+
+run_KM <- function(df, title) {
+  
+  if(nrow(df) < 20) {
+    print(paste("Too few samples:", title))
+    return(NULL)
+  }
+  
+  df$group <- ifelse(df$score_C3down > median(df$score_C3down, na.rm = TRUE), "High", "Low")
+  
+  fit <- survfit(Surv(OS_MONTHS, OS_EVENT) ~ group, data = df)
+  
+  ggsurvplot(
+    fit,
+    data = df,
+    pval = TRUE,
+    risk.table = TRUE,
+    conf.int = TRUE,
+    title = title
+  )
+}
+```
+
+🔥 KM FOR ALL GROUP
+```{r}
+run_KM(merged_data[idx_LumA_s2, ],   "LumA Stage 2")
+run_KM(merged_data[idx_LumA_s2_3, ], "LumA Stage 2+3")
+
+run_KM(merged_data[idx_LumB_s2, ],   "LumB Stage 2")
+run_KM(merged_data[idx_LumB_s2_3, ], "LumB Stage 2+3")
+
+run_KM(merged_data[idx_LumAB_s2, ],   "LumA+B Stage 2")
+run_KM(merged_data[idx_LumAB_s2_3, ], "LumA+B Stage 2+3")
+```
+
+🔥 4. COX (INDEPENDENCE)
+```{r}
+run_cox <- function(df) {
+  coxph(
+    Surv(OS_MONTHS, OS_EVENT) ~ score_C3down + AGE_AT_DIAGNOSIS + GRADE,
+    data = df
+  )
+}
+```
+
+```{r}
+cox_A2     <- run_cox(merged_data[idx_LumA_s2, ])
+cox_A2_3   <- run_cox(merged_data[idx_LumA_s2_3, ])
+
+cox_B2     <- run_cox(merged_data[idx_LumB_s2, ])
+cox_B2_3   <- run_cox(merged_data[idx_LumB_s2_3, ])
+
+cox_AB2    <- run_cox(merged_data[idx_LumAB_s2, ])
+cox_AB2_3  <- run_cox(merged_data[idx_LumAB_s2_3, ])
+```
+
+📊 FOREST PLOT
+```{r}
+ggforest(cox_A2, data = merged_data[idx_LumA_s2, ])
+ggforest(cox_B2, data = merged_data[idx_LumB_s2, ])
+ggforest(cox_AB2, data = merged_data[idx_LumAB_s2, ])
+ggforest(cox_A2_3, data = merged_data[idx_LumA_s2_3, ])
+ggforest(cox_B2_3, data = merged_data[idx_LumB_s2_3, ])
+ggforest(cox_AB2_3, data = merged_data[idx_LumAB_s2_3, ])
+```
+
+#Cluster 4down Disease-free survival
+```{r}
+library(survival)
+library(survminer)
+
+merged_data$score_C4down <- score_C4down[match(merged_data$SAMPLE_ID, names(score_C4down))]
+
+merged_data$RFS_EVENT <- ifelse(
+  merged_data$RFS_STATUS == "1:Recurred",
+  1,
+  0
+)
+
+
+#Kaplan-Meier
+
+run_KM_RFS <- function(df, title){
+
+  if(nrow(df) < 20){
+    print(paste("Too few samples:", title))
+    return(NULL)
+  }
+
+  df$group <- ifelse(
+    df$score_C4down > median(df$score_C4down, na.rm=TRUE),
+    "High",
+    "Low"
+  )
+
+  fit <- survfit(
+    Surv(RFS_MONTHS, RFS_EVENT) ~ group,
+    data=df
+  )
+
+  ggsurvplot(
+    fit,
+    data=df,
+    pval=TRUE,
+    risk.table=TRUE,
+    conf.int=TRUE,
+    title=paste(title,"RFS")
+  )
+}
+
+#Curve
+
+run_KM_RFS(merged_data[idx_LumA_s2, ],   "LumA Stage 2")
+run_KM_RFS(merged_data[idx_LumA_s2_3, ], "LumA Stage 2+3")
+
+run_KM_RFS(merged_data[idx_LumB_s2, ],   "LumB Stage 2")
+run_KM_RFS(merged_data[idx_LumB_s2_3, ], "LumB Stage 2+3")
+
+run_KM_RFS(merged_data[idx_LumAB_s2, ],   "LumA+B Stage 2")
+run_KM_RFS(merged_data[idx_LumAB_s2_3, ], "LumA+B Stage 2+3")
+
+#Cox
+run_cox_RFS <- function(df){
+
+  coxph(
+    Surv(RFS_MONTHS, RFS_EVENT) ~
+      score_C4down +
+      AGE_AT_DIAGNOSIS +
+      GRADE,
+    data=df
+  )
+
+}
+
+coxRFS_A2    <- run_cox_RFS(merged_data[idx_LumA_s2, ])
+coxRFS_A23   <- run_cox_RFS(merged_data[idx_LumA_s2_3, ])
+
+coxRFS_B2    <- run_cox_RFS(merged_data[idx_LumB_s2, ])
+coxRFS_B23   <- run_cox_RFS(merged_data[idx_LumB_s2_3, ])
+
+coxRFS_AB2   <- run_cox_RFS(merged_data[idx_LumAB_s2, ])
+coxRFS_AB23  <- run_cox_RFS(merged_data[idx_LumAB_s2_3, ])
+
+summary(coxRFS_A2)
+summary(coxRFS_A23)
+
+summary(coxRFS_B2)
+summary(coxRFS_B23)
+
+summary(coxRFS_AB2)
+summary(coxRFS_AB23)
+
+#Forest plot
+
+ggforest(coxRFS_A2, data=merged_data[idx_LumA_s2, ])
+ggforest(coxRFS_A23, data=merged_data[idx_LumA_s2_3, ])
+
+ggforest(coxRFS_B2, data=merged_data[idx_LumB_s2, ])
+ggforest(coxRFS_B23, data=merged_data[idx_LumB_s2_3, ])
+
+ggforest(coxRFS_AB2, data=merged_data[idx_LumAB_s2, ])
+ggforest(coxRFS_AB23, data=merged_data[idx_LumAB_s2_3, ])
+```
+
+#Cluster 4up Disease-free survival
+```{r}
+merged_data$score_C4up <- score_C4up[match(merged_data$SAMPLE_ID, names(score_C4up))]
+
+merged_data$RFS_EVENT <- ifelse(
+  merged_data$RFS_STATUS == "1:Recurred",
+  1,
+  0
+)
+
+
+#Kaplan-Meier
+
+run_KM_RFS <- function(df, title){
+
+  if(nrow(df) < 20){
+    print(paste("Too few samples:", title))
+    return(NULL)
+  }
+
+  df$group <- ifelse(
+    df$score_C4up > median(df$score_C4up, na.rm=TRUE),
+    "High",
+    "Low"
+  )
+
+  fit <- survfit(
+    Surv(RFS_MONTHS, RFS_EVENT) ~ group,
+    data=df
+  )
+
+  ggsurvplot(
+    fit,
+    data=df,
+    pval=TRUE,
+    risk.table=TRUE,
+    conf.int=TRUE,
+    title=paste(title,"RFS")
+  )
+}
+
+#Curve
+run_KM_RFS(merged_data[idx_LumA_s2, ], "LumA Stage 2")
+run_KM_RFS(merged_data[idx_LumA_s2_3, ], "LumA Stage 2+3")
+
+run_KM_RFS(merged_data[idx_LumB_s2, ], "LumB Stage 2")
+run_KM_RFS(merged_data[idx_LumB_s2_3, ], "LumB Stage 2+3")
+
+run_KM_RFS(merged_data[idx_LumAB_s2, ],  "LumA+B Stage 2")
+run_KM_RFS(merged_data[idx_LumAB_s2_3, ], "LumA+B Stage 2+3")
+
+#Cox
+run_cox_RFS <- function(df){
+
+  coxph(
+    Surv(RFS_MONTHS, RFS_EVENT) ~
+      score_C4up +
+      AGE_AT_DIAGNOSIS +
+      GRADE,
+    data=df
+  )
+
+}
+
+coxRFS_A2    <- run_cox_RFS(merged_data[idx_LumA_s2, ])
+coxRFS_A23   <- run_cox_RFS(merged_data[idx_LumA_s2_3, ])
+
+coxRFS_B2    <- run_cox_RFS(merged_data[idx_LumB_s2, ])
+coxRFS_B23   <- run_cox_RFS(merged_data[idx_LumB_s2_3, ])
+
+coxRFS_AB2   <- run_cox_RFS(merged_data[idx_LumAB_s2, ])
+coxRFS_AB23  <- run_cox_RFS(merged_data[idx_LumAB_s2_3, ])
+
+summary(coxRFS_A2)
+summary(coxRFS_A23)
+
+summary(coxRFS_B2)
+summary(coxRFS_B23)
+
+summary(coxRFS_AB2)
+summary(coxRFS_AB23)
+
+#Forest plot
+
+ggforest(coxRFS_A2, data=merged_data[idx_LumA_s2, ])
+ggforest(coxRFS_A23, data=merged_data[idx_LumA_s2_3, ])
+
+ggforest(coxRFS_B2, data=merged_data[idx_LumB_s2, ])
+ggforest(coxRFS_B23, data=merged_data[idx_LumB_s2_3, ])
+
+ggforest(coxRFS_AB2, data=merged_data[idx_LumAB_s2, ])
+ggforest(coxRFS_AB23, data=merged_data[idx_LumAB_s2_3, ])
+```
+
+#Cluster 3down Disease-free survival
+```{r}
+merged_data$RFS_EVENT <- ifelse(
+  merged_data$RFS_STATUS == "1:Recurred",
+  1,
+  0
+)
+
+#Kaplan-Meier
+
+run_KM_RFS <- function(df, title){
+
+  if(nrow(df) < 20){
+    print(paste("Too few samples:", title))
+    return(NULL)
+  }
+
+  df$group <- ifelse(
+    df$score_C3down > median(df$score_C3down, na.rm=TRUE),
+    "High",
+    "Low"
+  )
+
+  fit <- survfit(
+    Surv(RFS_MONTHS, RFS_EVENT) ~ group,
+    data=df
+  )
+
+  ggsurvplot(
+    fit,
+    data=df,
+    pval=TRUE,
+    risk.table=TRUE,
+    conf.int=TRUE,
+    title=paste(title,"RFS")
+  )
+}
+
+#Curve
+
+run_KM_RFS(merged_data[idx_LumA_s2, ],   "LumA Stage 2")
+run_KM_RFS(merged_data[idx_LumA_s2_3, ], "LumA Stage 2+3")
+
+run_KM_RFS(merged_data[idx_LumB_s2, ],   "LumB Stage 2")
+run_KM_RFS(merged_data[idx_LumB_s2_3, ], "LumB Stage 2+3")
+
+run_KM_RFS(merged_data[idx_LumAB_s2, ],   "LumA+B Stage 2")
+run_KM_RFS(merged_data[idx_LumAB_s2_3, ], "LumA+B Stage 2+3")
+
+#Cox
+run_cox_RFS <- function(df){
+
+  coxph(
+    Surv(RFS_MONTHS, RFS_EVENT) ~
+      score_C3down +
+      AGE_AT_DIAGNOSIS +
+      GRADE,
+    data=df
+  )
+
+}
+
+coxRFS_A2    <- run_cox_RFS(merged_data[idx_LumA_s2, ])
+coxRFS_A23   <- run_cox_RFS(merged_data[idx_LumA_s2_3, ])
+
+coxRFS_B2    <- run_cox_RFS(merged_data[idx_LumB_s2, ])
+coxRFS_B23   <- run_cox_RFS(merged_data[idx_LumB_s2_3, ])
+
+coxRFS_AB2   <- run_cox_RFS(merged_data[idx_LumAB_s2, ])
+coxRFS_AB23  <- run_cox_RFS(merged_data[idx_LumAB_s2_3, ])
+
+summary(coxRFS_A2)
+summary(coxRFS_A23)
+
+summary(coxRFS_B2)
+summary(coxRFS_B23)
+
+summary(coxRFS_AB2)
+summary(coxRFS_AB23)
+
+#Forest plot
+
+ggforest(coxRFS_A2, data=merged_data[idx_LumA_s2, ])
+ggforest(coxRFS_A23, data=merged_data[idx_LumA_s2_3, ])
+
+ggforest(coxRFS_B2, data=merged_data[idx_LumB_s2, ])
+ggforest(coxRFS_B23, data=merged_data[idx_LumB_s2_3, ])
+
+ggforest(coxRFS_AB2, data=merged_data[idx_LumAB_s2, ])
+ggforest(coxRFS_AB23, data=merged_data[idx_LumAB_s2_3, ])
+```
+
+#Cluster 2down Disease-free survival
+```{r}
+merged_data$RFS_EVENT <- ifelse(
+  merged_data$RFS_STATUS == "1:Recurred",
+  1,
+  0
+)
+
+#Kaplan-Meier
+
+run_KM_RFS <- function(df, title){
+
+  if(nrow(df) < 20){
+    print(paste("Too few samples:", title))
+    return(NULL)
+  }
+
+  df$group <- ifelse(
+    df$score_C2down > median(df$score_C2down, na.rm=TRUE),
+    "High",
+    "Low"
+  )
+
+  fit <- survfit(
+    Surv(RFS_MONTHS, RFS_EVENT) ~ group,
+    data=df
+  )
+
+  ggsurvplot(
+    fit,
+    data=df,
+    pval=TRUE,
+    risk.table=TRUE,
+    conf.int=TRUE,
+    title=paste(title,"RFS")
+  )
+}
+
+#Curve
+
+run_KM_RFS(merged_data[idx_LumA_s2, ],   "LumA Stage 2")
+run_KM_RFS(merged_data[idx_LumA_s2_3, ], "LumA Stage 2+3")
+
+run_KM_RFS(merged_data[idx_LumB_s2, ],   "LumB Stage 2")
+run_KM_RFS(merged_data[idx_LumB_s2_3, ], "LumB Stage 2+3")
+
+run_KM_RFS(merged_data[idx_LumAB_s2, ],   "LumA+B Stage 2")
+run_KM_RFS(merged_data[idx_LumAB_s2_3, ], "LumA+B Stage 2+3")
+
+#Cox
+run_cox_RFS <- function(df){
+
+  coxph(
+    Surv(RFS_MONTHS, RFS_EVENT) ~
+      score_C2down +
+      AGE_AT_DIAGNOSIS +
+      GRADE,
+    data=df
+  )
+
+}
+
+coxRFS_A2    <- run_cox_RFS(merged_data[idx_LumA_s2, ])
+coxRFS_A23   <- run_cox_RFS(merged_data[idx_LumA_s2_3, ])
+
+coxRFS_B2    <- run_cox_RFS(merged_data[idx_LumB_s2, ])
+coxRFS_B23   <- run_cox_RFS(merged_data[idx_LumB_s2_3, ])
+
+coxRFS_AB2   <- run_cox_RFS(merged_data[idx_LumAB_s2, ])
+coxRFS_AB23  <- run_cox_RFS(merged_data[idx_LumAB_s2_3, ])
+
+summary(coxRFS_A2)
+summary(coxRFS_A23)
+
+summary(coxRFS_B2)
+summary(coxRFS_B23)
+
+summary(coxRFS_AB2)
+summary(coxRFS_AB23)
+
+#Forest plot
+
+ggforest(coxRFS_A2, data=merged_data[idx_LumA_s2, ])
+ggforest(coxRFS_A23, data=merged_data[idx_LumA_s2_3, ])
+
+ggforest(coxRFS_B2, data=merged_data[idx_LumB_s2, ])
+ggforest(coxRFS_B23, data=merged_data[idx_LumB_s2_3, ])
+
+ggforest(coxRFS_AB2, data=merged_data[idx_LumAB_s2, ])
+ggforest(coxRFS_AB23, data=merged_data[idx_LumAB_s2_3, ])
+```
+
+

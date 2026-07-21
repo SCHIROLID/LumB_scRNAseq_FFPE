@@ -1,0 +1,612 @@
+---
+title: "CAF"
+output: html_document
+date: "2026-02-06"
+editor_options: 
+  chunk_output_type: console
+---
+```{r}
+library(dplyr)
+library(ggplot2)
+library(SingleR)
+library(patchwork)
+library(edgeR)
+library(limma)
+library(pheatmap)
+library(GSVA)
+library(Seurat)
+library(GSVA)
+library(msigdbr)
+library(dplyr)
+library(ComplexHeatmap)
+library(circlize)  
+library(msigdbr)
+library(fgsea)
+library(Seurat)
+library(SingleCellExperiment)
+library(slingshot)
+library(RColorBrewer)
+library(org.Hs.eg.db)
+```
+
+```{r}
+setwd("/Users/...")
+#load("/Users/.../integ_SC_analysis.RData")
+```
+
+#subcluster stromal cells ATLAS
+
+```{r, fig.height=12}
+
+Stromal_cells <- subset(integ_SC_analysis, subset = SingleR_annot_CellAtlas_filt_CCA == "Stromal") #7118
+
+#save(Stromal_cells, file= "Stromal_cells.RData")
+#load("/Users/.../Stromal_cells.RData")
+
+#cells expression COL1A1 e COL1A2
+genes <- c("COL1A1", "COL1A2")
+counts <- GetAssayData(Stromal_cells, layer = "counts")[genes, , drop = FALSE]
+
+keep_both <- (counts["COL1A1", ] > 2) & (counts["COL1A2", ] > 2) #4775
+seurat_col1 <- subset(Stromal_cells, cells = colnames(Stromal_cells)[keep_both])
+
+```
+
+```{r}
+Assays(seurat_col1)
+Reductions(seurat_col1)
+ElbowPlot(seurat_col1)
+
+# Subclustering 
+CAF_cell <- FindNeighbors(
+  seurat_col1,
+  reduction = "integrated.cca",
+  dims = 1:4) 
+
+CAF_cell <- FindClusters(
+  CAF_cell,
+  resolution   = 0.1, 
+  cluster.name = "Fibro_subcluster") #CAF #myCAF #iCAF
+
+table(CAF_cell$Fibro_subcluster)
+
+#UMAP
+CAF_cell <- RunUMAP(
+  CAF_cell,
+  reduction      = "integrated.cca",
+  dims           = 1:3,
+  reduction.name = "umap_CAF")
+
+DimPlot(
+  CAF_cell,
+  reduction = "umap_CAF",
+  group.by  = "sample_name",
+  pt.size   = 1
+) + ggtitle("CAF cells – samples")
+
+DimPlot(
+  CAF_cell,
+  reduction = "umap_CAF",
+  group.by  = "Fibro_subcluster",
+  label     = TRUE,
+  pt.size   = 1
+) + ggtitle("CAF cells subclustering")
+
+table(CAF_cell$sample_name)
+table(CAF_cell$Fibro_subcluster)
+```
+
+
+```{r}
+FeaturePlot(
+  CAF_cell,
+  features = c("COL1A2", "COL1A1", "DCN", "LUM" , "CXCL12", "IL6", "CCL2", "ACTA2", "CCN1", "MYL9"),
+  reduction= "umap_CAF")
+
+
+DotPlot(
+  CAF_cell,
+  features = list(
+    Fibroblast = c("COL1A1", "COL1A2", "DCN", "LUM"),
+    iCAF       = c("CXCL12", "IL6", "CCL2"),
+    myCAF      = c("ACTA2", "CCN1", "MYL9")
+  )
+) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1))
+
+features_list <- list(
+  Fibroblast = c("COL1A1", "COL1A2", "DCN", "LUM"),
+  iCAF       = c("CXCL12", "IL6", "CCL2"),
+  myCAF      = c("ACTA2", "CCN1", "MYL9")
+)
+
+features_all <- unique(unlist(features_list))
+
+VlnPlot(
+  CAF_cell,
+  features = features_all,
+  pt.size = 0,
+  ncol = 4
+) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+```{r}
+df <- as.data.frame(
+  table(
+    CAF_cell$Fibro_subcluster ,
+    CAF_cell$sample_name))
+
+colnames(df) <- c("Cluster", "Sample", "Count")
+
+
+df_perc <- df %>%
+  group_by(Sample) %>%
+  mutate(Percent = Count / sum(Count) * 100)
+
+
+ggplot(df_perc, aes(x = Sample, y = Percent, fill = Cluster)) +
+  geom_bar(stat = "identity") +
+  ylab("Percent of cells") +
+  xlab("CAF subcluster") +
+  theme_classic() +
+  scale_y_continuous(expand = c(0, 0))
+
+```
+
+# cell annotations
+```{r}
+sig_list <- list(
+  myCAF  = c("ACTA2", "TAGLN", "MYL9", "CCN1"),
+  iCAF   = c("CXCL12", "IL6", "CCL2", "LIF"),
+  CAF = c("COL1A1", "COL1A2", "DCN", "LUM", "POSTN")
+)
+
+sig_list <- lapply(sig_list, function(x) intersect(x, rownames(CAF_cell)))
+sig_list
+
+CAF_cell_annot <- AddModuleScore(
+  CAF_cell,
+  features = sig_list,
+  name = c("myCAF", "iCAF", "CAF")
+)
+
+# Check the created names
+grep("myCAF|iCAF|CAF", colnames(CAF_cell_annot@meta.data), value = TRUE)
+
+md <- CAF_cell_annot@meta.data
+
+score_cols <- c("myCAF1", "iCAF2", "CAF3")
+scores_mat <- as.matrix(md[, score_cols])
+
+labels <- c("myCAF", "iCAF", "CAF")
+best_idx <- max.col(scores_mat, ties.method = "first")
+best_label <- labels[best_idx]
+
+# Minimum threshold: if the maximum is too low -> "Unassigned"
+min_score <- 0.1  # changes (0.05–0.2) depending on the data
+best_max <- apply(scores_mat, 1, max)
+
+CAF_cell_annot$CAF_program <- ifelse(best_max >= min_score, best_label, "Unassigned")
+CAF_cell_annot$CAF_program <- factor(CAF_cell_annot$CAF_program, levels = c("myCAF","iCAF","CAF","Unassigned"))
+
+VlnPlot(
+  CAF_cell_annot,
+  features = c("myCAF1","iCAF2","CAF3"),
+  group.by = "Fibro_subcluster",
+  pt.size = 0) 
+
+DotPlot(
+  CAF_cell_annot,
+  features = c("ACTA2","TAGLN","MYL9","CXCL12","IL6","CCL2","LIF","COL1A1","COL1A2","DCN","LUM","POSTN"),
+  group.by = "CAF_program"
+) + RotatedAxis()
+table(CAF_cell_annot$CAF_program)
+```
+
+
+
+```{r}
+meta <- CAF_cell@meta.data
+counts <- GetAssayData(CAF_cell, assay = "RNA", layer = "counts")
+
+table(meta$sample_name)
+
+# conditions: A e B vs C e D
+# A e B = recurrence; C e D = free
+samples <- sort(unique(meta$sample_name))
+
+coldata <- data.frame(
+  sample = samples,
+  condition = ifelse(samples %in% c("A", "B"), "recurrence","healthy")
+)
+rownames(coldata) <- coldata$sample
+coldata
+
+group <- factor(coldata$condition)   # levels: healthy, recurrence
+group
+
+# pseudobulk matrix
+pb_counts <- sapply(samples, function(s) {
+  cells_s <- rownames(meta)[meta$sample_name == s]
+  Matrix::rowSums(counts[, cells_s, drop = FALSE])
+})
+
+pb_counts <- as.matrix(pb_counts)
+mode(pb_counts) <- "integer"  
+
+dim(pb_counts)  # 18129 x 4 
+colnames(pb_counts)
+
+y <- DGEList(counts = pb_counts, group = group)
+
+# Filter out low-expressed genes
+keep <- filterByExpr(y, group = group)
+y <- y[keep, , keep.lib.sizes = FALSE]
+
+# Normalization TMM
+y <- calcNormFactors(y)
+
+dim(y)
+
+design <- model.matrix(~ group)
+design
+
+y <- estimateDisp(y, design)
+
+fit <- glmQLFit(y, design)
+
+
+qlf <- glmQLFTest(fit, coef = "grouprecurrence")
+res_edgeR <- topTags(qlf, n = Inf)
+res_df <- as.data.frame(res_edgeR)
+
+head(res_df)
+
+res_sig <- res_df[res_df$PValue < 0.05 & abs(res_df$logFC) > 2, ]
+
+head(res_sig)
+
+```
+
+```{r}
+res_sig <- res_sig[order(res_sig$FDR ), ]
+top_genes_edgeR <- rownames(res_sig)[1:80] 
+
+
+logCPM <- cpm(y, log = TRUE, prior.count = 1) 
+
+mat <- logCPM[top_genes_edgeR, , drop = FALSE]
+mat_scaled <- t(scale(t(mat)))
+ann_col <- coldata[colnames(mat_scaled), c("condition", "sample"), drop = FALSE]
+
+ann_colors <- list(
+  sample = c(
+    "A" = "red",
+    "B" = "blue",
+    "C" = "deeppink",
+    "D" = "orange"))
+
+
+pheatmap(
+  mat_scaled,
+  annotation_col = ann_col,
+  annotation_colors = ann_colors,
+  show_rownames = TRUE,
+  clustering_distance_rows = "euclidean",
+  clustering_distance_cols = "euclidean",
+  clustering_method = "complete",
+  fontsize_row = 6,
+  main = "80 Differential expression genes (edgeR) - Fibro - CAF Cells"
+)
+```
+#heatmap selected genes
+```{r}
+select(org.Hs.eg.db,
+       keys = "NEAT1",
+       columns = c("ALIAS","SYMBOL"),
+       keytype = "SYMBOL")
+
+list <- c("IDO1", "STAT1", "IRF1", "IRF2", "IRF3", "IRF9", "CCL4", "CCL5", "HSPH1", "WTAP", "STC1", "NRG1", "WNT5A")
+
+
+list %in% rownames(logCPM)
+setdiff(list, rownames(logCPM))
+
+logCPM <- cpm(y, log = TRUE, prior.count = 1)   # genes x samples
+
+
+mat_list <- logCPM[list, , drop = FALSE]
+mat_scaled_list <- t(scale(t(mat_list)))
+ann_col <- coldata[colnames(mat_scaled_list), c("condition", "sample"), drop = FALSE]
+
+ann_colors <- list(
+  sample = c(
+    "A" = "red",
+    "B" = "blue",
+    "C" = "deeppink",
+    "D" = "orange"
+  ))
+
+
+pheatmap(
+  mat_scaled_list,
+  annotation_col = ann_col,
+  annotation_colors = ann_colors,
+  show_rownames = TRUE,
+  clustering_distance_rows = "euclidean",
+  clustering_distance_cols = "euclidean",
+  clustering_method = "complete",
+  cluster_cols = FALSE,
+  fontsize_row = 10,
+  main = "Selected gene list differential expression genes (edgeR) - CAF Cells")
+```
+
+#pathway
+```{r}
+meta <- CAF_cell_annot@meta.data
+counts <- GetAssayData(CAF_cell_annot, assay = "RNA", layer = "counts")
+
+samples <- sort(unique(meta$sample_name))
+
+pb_counts <- sapply(samples, function(s) {
+  cells_s <- rownames(meta)[meta$sample_name == s]
+  Matrix::rowSums(counts[, cells_s, drop = FALSE])
+})
+
+pb_counts <- as.matrix(pb_counts)
+mode(pb_counts) <- "integer"
+colnames(pb_counts) <- samples
+
+dim(pb_counts)   # geni x 4
+logCPM_pb <- cpm(pb_counts, log = TRUE, prior.count = 1)
+
+# hallmarks EdgeR results
+m_hallmark <- msigdbr(species = "Homo sapiens", category = "H")
+hallmark_list <- split(m_hallmark$gene_symbol, m_hallmark$gs_name)
+
+ranks <- res_df$logFC
+names(ranks) <- rownames(res_df)
+ranks <- sort(ranks, decreasing = TRUE)
+
+fg <- fgsea(pathways = hallmark_list, stats = ranks, minSize = 10, maxSize = 500)
+fg <- fg[order(fg$pval), ]
+head(fg, 10)
+
+fg_plot <- fg %>%
+  filter(padj < 0.05) %>%     
+  slice_head(n = 50) %>%              
+  mutate(pathway = gsub("^HALLMARK_", "", pathway),
+         pathway = factor(pathway, levels = rev(pathway)))
+
+ggplot(fg_plot, aes(x = pathway, y = NES, fill = NES > 0)) +
+  geom_col() +
+  coord_flip() +
+  scale_fill_manual(
+    values = c("TRUE" = "#B2182B", "FALSE" = "#2166AC"),
+    labels = c("Down", "Up"),
+    name = "Enrichment"
+  ) +
+  labs(
+    x = "",
+    y = "Normalized Enrichment Score (NES)",
+    title = "Hallmark pathway enrichment (fgsea) - CAF/Fibro"
+  ) +
+  theme_minimal(base_size = 13)
+
+ggplot(fg_plot, aes(x = pathway, y = NES, color = NES > 0)) +
+  geom_point(size = 4) +
+  coord_flip() +
+  scale_color_manual(
+    values = c("TRUE" = "#B2182B", "FALSE" = "#2166AC"),
+    labels = c("Down", "Up"),
+    name = "Enrichment"
+  ) +
+  labs(
+    x = "",
+    y = "Normalized Enrichment Score (NES)",
+    title = "Hallmark pathway enrichment (fgsea) - CAF/Fibro"
+  ) +
+  theme_minimal(base_size = 13)
+
+
+# hallmarks cluster
+meta <- CAF_cell_annot@meta.data
+counts <- GetAssayData(CAF_cell_annot, assay = "RNA", layer = "counts")
+
+cluster <- sort(unique(meta$Fibro_subcluster))
+
+pb_counts_cluster <- sapply(cluster, function(s) {
+  cells_s <- rownames(meta)[meta$Fibro_subcluster == s]
+  Matrix::rowSums(counts[, cells_s, drop = FALSE])
+})
+
+
+pb_counts_cluster <- as.matrix(pb_counts_cluster)
+class(pb_counts_cluster)
+mode(pb_counts_cluster) <- "integer"
+
+colnames(pb_counts_cluster) <- cluster
+
+dim(pb_counts_cluster)
+dge_2 <- DGEList(counts = pb_counts_cluster)
+
+logCPM_pb_cluster <- edgeR::cpm(dge_2, log = TRUE, prior.count = 1)
+m_hallmark <- msigdbr(species = "Homo sapiens", category = "H") #H: Hallmark
+
+hallmark_list <- m_hallmark |>
+  split(m_hallmark$gs_name) |>
+  lapply(function(df) unique(df$gene_symbol))
+
+length(hallmark_list)  
+
+hallmark_names <- names(hallmark_list)
+
+gsva_par <- gsvaParam(
+  exprData = as.matrix(logCPM_pb_cluster),
+  geneSets = hallmark_list,
+  kcdf     = "Gaussian",
+  minSize  = 10
+)
+
+gsva_res <- gsva(gsva_par, verbose = TRUE)
+rownames(gsva_res) <- sub("^HALLMARK_", "", rownames(gsva_res))
+
+lims <- range(gsva_res, na.rm = TRUE)
+
+col_fun <- colorRamp2(
+  c(lims[1], 0, lims[2]),
+  c("#2166AC", "white", "#B2182B")
+)
+
+Heatmap(
+  as.matrix(gsva_res),
+  name = "GSVA score",
+  col = col_fun,
+  cluster_rows = TRUE,
+  cluster_columns = FALSE,
+  row_names_gp = gpar(fontsize = 9),
+  column_title = "CAF_subcluster",
+  column_names_rot = 0)
+```
+
+#statistic variant pathway
+```{r, fig.height=8,fig.width=8}
+meta <- CAF_cell@meta.data
+counts <- GetAssayData(CAF_cell, assay = "RNA", layer = "counts")
+
+cluster <- sort(unique(meta$Fibro_subcluster))
+
+pb_counts_cluster <- sapply(cluster, function(s) {
+  cells_s <- rownames(meta)[meta$Fibro_subcluster == s]
+  Matrix::rowSums(counts[, cells_s, drop = FALSE])
+})
+
+pb_counts_cluster <- as.matrix(pb_counts_cluster)
+mode(pb_counts_cluster) <- "integer"
+colnames(pb_counts_cluster) <- cluster
+
+dge_2 <- DGEList(counts = pb_counts_cluster)
+logCPM_pb_cluster <- edgeR::cpm(dge_2, log = TRUE, prior.count = 1)
+
+m_hallmark <- msigdbr(species = "Homo sapiens", category = "H")
+
+hallmark_list <- m_hallmark |>
+  split(m_hallmark$gs_name) |>
+  lapply(function(df) unique(df$gene_symbol))
+
+gsva_par <- gsvaParam(
+  exprData = as.matrix(logCPM_pb_cluster),
+  geneSets = hallmark_list,
+  kcdf = "Gaussian",
+  minSize = 10
+)
+
+gsva_res <- gsva(gsva_par, verbose = TRUE)
+rownames(gsva_res) <- sub("^HALLMARK_", "", rownames(gsva_res))
+
+pathway_var <- apply(gsva_res, 1, var, na.rm = TRUE)
+pathway_var <- sort(pathway_var, decreasing = TRUE)
+
+top_n <- 20
+top_pathways <- names(pathway_var)[1:top_n]
+
+gsva_top <- gsva_res[top_pathways, , drop = FALSE]
+
+lims <- range(gsva_top, na.rm = TRUE)
+
+col_fun <- colorRamp2(
+  c(lims[1], 0, lims[2]),
+  c("#2166AC", "white", "#B2182B")
+)
+
+Heatmap(
+  as.matrix(gsva_top),
+  name = "GSVA score",
+  col = col_fun,
+  cluster_rows = TRUE,
+  cluster_columns = FALSE,
+  row_names_gp = gpar(fontsize = 9),
+  column_title = "CAF_subcluster",
+  column_names_rot = 0
+)
+```
+
+#slingshot
+```{r}
+CAF_cell$Fibro_subcluster
+Idents(CAF_cell) <- "Fibro_subcluster"
+sce <- as.SingleCellExperiment(CAF_cell)
+
+umap_name <- "UMAP_CAF"
+stopifnot(umap_name %in% names(reducedDims(sce)))
+
+reducedDims(sce)$umap <- reducedDims(sce)[[umap_name]]
+
+colData(sce)$Fibro_subcluster <- factor(CAF_cell$Fibro_subcluster)
+
+sce <- slingshot(
+  sce,
+  clusterLabels = "Fibro_subcluster",
+  reducedDim    = "umap",
+  start.clus    = "0"
+)
+
+pt <- slingPseudotime(sce)   # cells x lineages
+n_lin <- ncol(pt)
+
+colnames(pt) <- paste0("slingshot_pt_L", seq_len(n_lin))
+
+CAF_cell <- AddMetaData(CAF_cell, as.data.frame(pt))
+
+w <- slingCurveWeights(sce)  # cells x lineages
+best_lin <- max.col(w, ties.method = "first")
+
+pt_best <- pt[cbind(seq_len(nrow(pt)), best_lin)]
+CAF_cell$slingshot_lineage <- factor(best_lin, levels = seq_len(n_lin))
+CAF_cell$slingshot_pt_best <- pt_best
+
+emb <- Embeddings(CAF_cell, reduction = "umap_CAF")
+pt1 <- CAF_cell$slingshot_pt_best
+
+n_col <- 100
+cols <- viridis(n_col)
+
+pt_col <- rep("grey80", length(pt1))
+valid <- !is.na(pt1)
+pt_col[valid] <- cols[cut(pt1[valid], breaks = n_col, include.lowest = TRUE)]
+
+op <- par(no.readonly = TRUE)
+par(mar = c(5, 5, 4, 8), xpd = NA)
+
+plot(
+  emb[, 1], emb[, 2],
+  pch = 16, cex = 0.35,
+  col = pt_col,
+  xlab = "UMAP_1", ylab = "UMAP_2",
+  main = "Slingshot pseudotime (all lineages) — CAF cells"
+)
+
+curves <- slingCurves(sce)
+for (i in seq_along(curves)) {
+  lines(curves[[i]]$s[, 1], curves[[i]]$s[, 2],
+        lwd = 2.5, col = "black")
+}
+
+legend_vals <- pretty(range(pt1[valid]), n = 5)
+legend_cols <- cols[cut(legend_vals, breaks = n_col, include.lowest = TRUE)]
+
+legend(
+  "topright",
+  inset = c(-0.25, 0),
+  legend = round(legend_vals, 2),
+  fill   = legend_cols,
+  title  = "Pseudotime",
+  border = NA,
+  bty    = "n"
+)
+
+par(op)
+```

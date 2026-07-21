@@ -1,0 +1,3960 @@
+---
+title: "epithelial"
+output: 
+  html_document: 
+    fig_width: 5
+date: "2025-11-28"
+editor_options: 
+  chunk_output_type: console
+---
+```{r}
+library(Seurat)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(scales)
+library(edgeR)
+library(limma)
+library(pheatmap)
+library(openxlsx)
+library(msigdbr)
+library(GSVA)
+library(ComplexHeatmap)
+library(circlize)
+library(grid)
+library(org.Hs.eg.db)
+library(ggpubr)
+library(genefu)
+install.packages("pak")
+pak::pkg_install("digitalcytometry/cytotrace2/cytotrace2_r")
+```
+
+```{r}
+setwd("/Users/...")
+#load("integ_SC_analysis.RData")
+```
+
+#subcluster epithelial cells ATLAS
+```{r, fig.height=12}
+#epithelial <- subset(integ_SC_analysis, subset = SingleR_annot_CellAtlas_filt_CCA == "Epithelial_cells")  #14218
+#save(epithelial, file= "epithelial.RData")
+#load("/Users/.../epithelial.RData")
+```
+
+# epithelial analysis
+```{r}
+Assays(epithelial)
+Reductions(epithelial)
+ElbowPlot(epithelial)
+
+epithelial4 <- epithelial
+
+epithelial4 <- FindNeighbors(
+  epithelial4,
+  reduction = "integrated.cca",
+  dims      = 1:5
+)
+
+epithelial4 <- FindClusters(
+  epithelial4,
+  resolution   = 0.3,
+  cluster.name = "Epithelial_subcluster"
+)
+
+epithelial4 <- RunUMAP(
+  epithelial4,
+  reduction      = "integrated.cca",
+  dims           = 1:5,
+  reduction.name = "umap_epithelial"
+)
+
+DimPlot(
+  epithelial4,
+  reduction = "umap_epithelial",
+  group.by  = "sample_name"
+) + ggtitle("Epithelial cells – samples")
+
+
+levels(epithelial4$Epithelial_subcluster)
+
+epithelial4$Epithelial_subcluster <- factor(
+  epithelial4$Epithelial_subcluster,
+  levels = c("0", "1", setdiff(levels(epithelial4$Epithelial_subcluster), c("0", "1")))
+)
+
+DimPlot(
+  epithelial4,
+  reduction = "umap_epithelial",
+  group.by  = "Epithelial_subcluster",
+  label     = TRUE) + ggtitle("Epithelial cells subclustering")
+
+#save(epithelial4, file= "epithelial4.RData")
+#load("/Users/.../epithelial4.RData")
+
+```
+#heatmap top 10 marker cluster epithelial divided per cluster
+```{r}
+Idents(epithelial4) <- "Epithelial_subcluster"
+DefaultAssay(epithelial4) <- "RNA"
+
+markers <- FindAllMarkers(
+  epithelial4,
+  only.pos = TRUE,
+  test.use = "wilcox",
+  logfc.threshold = 0.25,
+  min.pct = 0.10,
+  return.thresh = 0.05)
+
+top10 <- markers %>%
+  dplyr::group_by(cluster) %>%     
+  dplyr::arrange(desc(avg_log2FC)) %>%
+  dplyr::slice_head(n = 10) %>%    #   top 10 per cluster
+  dplyr::ungroup()
+
+table(top10$cluster)
+top10_genes <- unique(top10$gene)
+
+
+DotPlot(
+  epithelial4,
+  features = top10_genes,
+  group.by = "Epithelial_subcluster",
+  dot.scale = 6,
+  scale = TRUE
+) +
+  scale_color_distiller(palette = "RdYlBu") +
+  labs(
+    x = "Top 10 marker genes in cluster",
+    y = "Epithelial subcluster",
+    color = "Scaled expression"
+  ) +
+  theme_classic(base_size = 12) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    axis.text.y = element_text(size = 6))
+```
+
+#annotation epithelial cell
+```{r, fig.height=8, fig.width=10}
+DefaultAssay(epithelial4) <- "RNA"
+
+sce_epi <- as.SingleCellExperiment(epithelial4)
+
+if (!"logcounts" %in% assayNames(sce_epi)) {
+  assay(sce_epi, "logcounts") <- as.matrix(
+    GetAssayData(epithelial4, slot = "data", assay = "RNA")
+  )
+}
+
+data("pam50", package = "genefu")
+
+pam50_centroids <- pam50$centroids
+dim(pam50_centroids)
+colnames(pam50_centroids)  # Basal, Her2, LumA, LumB, Normal
+
+genes_ref <- rownames(pam50_centroids)
+
+# gene names PAM50
+genes_ref[genes_ref == "ORC6L"]  <- "ORC6"
+genes_ref[genes_ref == "KNTC2"]  <- "NDC80"
+genes_ref[genes_ref == "CDCA1"]  <- "NUF2"
+
+genes_ref
+genes_ref -> rownames(pam50_centroids)
+
+genes_test <- rownames(sce_epi)
+
+common_genes <- intersect(genes_ref, genes_test)
+length(common_genes) #50
+
+pam50_ref    <- pam50_centroids[common_genes, , drop = FALSE]
+sce_epi_sub  <- sce_epi[common_genes, ]
+
+# SingleR 
+pam50_labels <- colnames(pam50_ref) 
+
+set.seed(123)
+pred_pam50 <- SingleR(
+  test            = sce_epi_sub,  
+  ref             = pam50_ref,    
+  labels          = pam50_labels,  # Basal, Her2, LumA, LumB, Normal
+  assay.type.test = "logcounts")
+
+head(pred_pam50)
+
+all(colnames(epithelial4) == colnames(sce_epi))  #TRUE
+
+epithelial4$PAM50_raw    <- pred_pam50$labels
+
+DimPlot(
+  epithelial4,
+  reduction = "umap_epithelial",
+  group.by = "PAM50_raw",
+  cols = c(
+    "Her2"   = "#7CAE00",  # Her2
+    "LumA"   = "#00BFC4",  # LumA
+    "LumB"   = "#C77CFF",  # LumB
+    "Normal" = "#E68614",  # Normal
+    "Basal"  = "#F8766D"   # Basal
+  )) + ggtitle("epithelial – PAM50 subtypes")
+
+table(epithelial4$PAM50_raw)
+
+df <- data.frame(
+  Sample = epithelial4$sample_name,
+  Subtype = epithelial4$PAM50_raw
+)
+
+df_plot <- df %>%
+  dplyr::count(Sample, Subtype) %>% 
+  group_by(Sample) %>%
+  mutate(Percent = n / sum(n) * 100) %>%
+  ungroup()
+
+# Plot
+ggplot(df_plot, aes(x = Sample, y = Percent, fill = Subtype)) +
+  geom_bar(stat = "identity", position = "stack", width = 0.85) +
+  scale_fill_manual(
+    values = c(
+      "Her2"  = "#7CAE00",  # Her2
+      "LumA"   = "#00BFC4",  # LumA
+      "LumB"   = "#C77CFF",  # LumB
+      "Normal"  = "#E68614",  # Normal
+      "Basal" = "#F8766D"   # Basal
+    )
+  ) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.02))) +
+  labs(
+    title = "PAM50 distribution by sample",
+    y = "% cells",
+    x = "Sample",
+    fill = "Subtype"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    axis.text.x = element_text(hjust = 0.5),
+    panel.grid.major.x = element_blank())
+```
+
+#LumA + LumB umap
+```{r, fig.height=8, fig.width=10}
+table(epithelial4$PAM50_raw)
+
+epithelial4$LumB <- factor(
+  ifelse(epithelial4$PAM50_raw == "LumB", "LumB", "Other"),
+  levels = c("LumB", "Other"))
+table(epithelial4$LumB)
+
+LumB <- DimPlot(
+  epithelial4,
+  reduction = "umap_epithelial",
+  group.by = "LumB",
+  cols = c("red", "grey"),
+  pt.size = 0.1) +
+  ggtitle("LumB") +
+  theme(plot.title = element_text(size = 20))
+
+epithelial4$LumA <- factor(
+  ifelse(epithelial4$PAM50_raw == "LumA", "LumA", "Other"),
+  levels = c("LumA", "Other"))
+
+table(epithelial4$LumA)
+
+LumA <- DimPlot(
+  epithelial4,
+  reduction = "umap_epithelial",
+  group.by = "LumA",
+  cols = c( "blue","grey"),
+  pt.size = 0.1, 
+) +
+  ggtitle("LumA") +
+  theme(plot.title = element_text(size = 20))
+
+LumA + LumB
+```
+
+```{r, fig.height=8, fig.width=10}
+
+cluster_col <- "Epithelial_subcluster"
+lum_col     <- "PAM50_raw"
+
+df <- epithelial4@meta.data %>%
+  tibble::rownames_to_column("cell") %>%
+  dplyr::select(cell, all_of(cluster_col), all_of(lum_col))
+
+pct_df <- df %>%
+  dplyr::count(
+    .data[[cluster_col]],
+    .data[[lum_col]],
+    name = "n"
+  ) %>%
+  dplyr::group_by(.data[[cluster_col]]) %>%
+  dplyr::mutate(pct = n / sum(n)) %>%
+  dplyr::ungroup()
+
+
+p <- ggplot(
+  pct_df,
+  aes(
+    x = .data[[cluster_col]],
+    y = pct,
+    fill = .data[[lum_col]]
+  )
+) +
+  geom_col(width = 0.85, color = "white", linewidth = 0.2) +
+  scale_y_continuous(
+    labels = scales::percent_format(accuracy = 1),
+    expand = expansion(mult = c(0, 0.02))
+  ) +
+  scale_fill_manual(
+    values = c(
+      "Her2"   = "#7CAE00",
+      "LumA"   = "#00BFC4",
+      "LumB"   = "#C77CFF",
+      "Normal" = "#E68614",
+      "Basal"  = "#F8766D"
+    )
+  ) +
+  labs(
+    x = "Epithelial cluster",
+    y = "% cells",
+    fill = "Cell type"
+  ) +
+  theme_classic(base_size = 12) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1)
+  )
+
+print(p)
+```
+
+#LumA vs LumB genes
+```{r}
+genes_to_run <- c("EPCAM", "KRT18", "KRT19", "ERBB2", "ESR1", "PGR", "EGFR", "MKI67", "CDK1", "ACTA2", "VIM")
+subsetLumB <- subset(epithelial4, subset = PAM50_raw == "LumB")  #2965
+subsetLumA <- subset(epithelial4, subset = PAM50_raw == "LumA")  #10939
+
+subsetLumA$Group <- "LumA"
+subsetLumB$Group <- "LumB"
+merged <- merge(subsetLumA, subsetLumB)
+
+pct_pos <- function(seu, gene) {
+  expr <- Seurat::GetAssayData(seu, layer = "data")[gene, ]
+  mean(expr > 0) * 100
+}
+
+pct_pos_by_subcluster <- function(seu, gene, group_name) {
+  Seurat::FetchData(seu, vars = c("Epithelial_subcluster", gene)) %>%
+    dplyr::as_tibble() %>%
+    dplyr::mutate(
+      pos = .data[[gene]] > 0,
+      gene = gene,
+      group = group_name
+    ) %>%
+    dplyr::group_by(gene, group, Epithelial_subcluster) %>%
+    dplyr::summarise(
+      pct_pos = mean(pos) * 100,
+      .groups = "drop"
+    )
+}
+
+summary_list <- vector("list", length(genes_to_run))
+names(summary_list) <- genes_to_run
+
+by_cluster_list <- vector("list", length(genes_to_run))
+names(by_cluster_list) <- genes_to_run
+
+plots_bar <- vector("list", length(genes_to_run))
+names(plots_bar) <- genes_to_run
+
+plots_vln <- vector("list", length(genes_to_run))
+names(plots_vln) <- genes_to_run
+
+for (gene in genes_to_run) {
+
+  pA <- pct_pos(subsetLumA, gene)
+  pB <- pct_pos(subsetLumB, gene)
+  pT <- pct_pos(epithelial4, gene)
+
+  summary_list[[gene]] <- tibble::tibble(
+    gene = gene,
+    group = c("LumA", "LumB", "Total"),
+    pct_pos = c(pA, pB, pT)
+  )
+
+  by_cluster_list[[gene]] <- dplyr::bind_rows(
+    pct_pos_by_subcluster(subsetLumA, gene, "LumA"),
+    pct_pos_by_subcluster(subsetLumB, gene, "LumB"),
+    pct_pos_by_subcluster(epithelial4, gene, "Total")
+  )
+
+  df_bar <- tibble::tibble(
+    Subset = c("LumA", "LumB"),
+    Percent = c(pA, pB)
+  )
+
+  plots_bar[[gene]] <-
+    ggplot2::ggplot(df_bar, ggplot2::aes(x = Subset, y = Percent, fill = Subset)) +
+    ggplot2::geom_col(width = 0.6) +
+    ggplot2::geom_text(
+      ggplot2::aes(label = sprintf("%.1f%%", Percent)),
+      vjust = -0.5,
+      size = 4
+    ) +
+    ggplot2::labs(
+      x = "",
+      y = paste0("% cells ", gene, "+"),
+      title = paste0(gene, ": LumA vs LumB (% positive)")
+    ) +
+    ggplot2::theme_minimal(base_size = 14) +
+    ggplot2::theme(legend.position = "none")
+
+  plots_vln[[gene]] <-
+    Seurat::VlnPlot(
+      merged,
+      features = gene,
+      group.by = "Group",
+      pt.size = 0.1
+    ) +
+    ggplot2::ggtitle(paste0(gene, ": expression LumA vs LumB"))
+}
+
+# table
+summary_all <- bind_rows(summary_list)
+by_cluster_all <- bind_rows(by_cluster_list)
+
+summary_all
+by_cluster_all
+
+for (g in genes_to_run) {
+  print(plots_bar[[g]])
+  print(plots_vln[[g]])
+}
+```
+
+```{r}
+plots_vln_cluster <- setNames(vector("list", length(genes_to_run)), genes_to_run)
+
+for (gene in genes_to_run) {
+  plots_vln_cluster[[gene]] <-
+    VlnPlot(
+      epithelial4,
+      features = gene,
+      group.by = "Epithelial_subcluster",
+      pt.size = 0.05
+    ) +
+    ggtitle(paste0(gene, ": expression per Epithelial_subcluster")) +
+    theme(axis.text.x = element_text(angle = 45, hjust = 1))
+}
+
+plots_bar_cluster <- setNames(vector("list", length(genes_to_run)), genes_to_run)
+
+for (gene in genes_to_run) {
+  df_g <- FetchData(epithelial4, vars = c("Epithelial_subcluster", gene)) %>%
+    mutate(
+      Epithelial_subcluster = factor(Epithelial_subcluster),
+      gene_pos = .data[[gene]] > 0
+    ) %>%
+    group_by(Epithelial_subcluster) %>%
+    summarise(pct_pos = mean(gene_pos) * 100, .groups = "drop")
+  # barplot
+  plots_bar_cluster[[gene]] <-
+    ggplot(df_g, aes(x = Epithelial_subcluster, y = pct_pos, fill = Epithelial_subcluster)) +
+    geom_col(width = 0.7) +
+    geom_text(
+      aes(label = sprintf("%.1f%%", pct_pos)),
+      vjust = -0.5, size = 3.5
+    ) +
+    labs(
+      x = "Epithelial subcluster",
+      y = paste0("% cells ", gene),
+      title = paste0(gene, " expression in Epithelial subclusters")
+    ) +
+    theme_minimal(base_size = 14) +
+    theme(
+      legend.position = "none",
+      axis.text.x = element_text(angle = 45, hjust = 1)
+    )
+  }
+
+
+for (g in genes_to_run) {
+  print(plots_bar_cluster[[g]])
+  print(plots_vln_cluster[[g]])
+}
+
+DotPlot(
+  epithelial4,
+  features = genes_to_run,
+  group.by = "Epithelial_subcluster"
+) +
+  RotatedAxis() +
+  ggtitle("Gene expression per Epithelial_subcluster")
+```
+
+
+#edgeR
+```{r}
+#load("/Users/.../epithelial4.RData")
+meta <- epithelial4@meta.data
+counts <- GetAssayData(epithelial4, assay = "RNA", layer = "counts")
+
+table(meta$sample_name)
+
+samples <- sort(unique(meta$sample_name))
+
+coldata <- data.frame(
+  sample = samples,
+  condition = ifelse(samples %in% c("A", "B"), "recurrence","healthy")
+)
+rownames(coldata) <- coldata$sample
+coldata
+
+group <- factor(coldata$condition)   # levels: healthy, recurrence
+group
+
+# Pseudobulk
+pb_counts <- sapply(samples, function(s) {
+  cells_s <- rownames(meta)[meta$sample_name == s]
+  Matrix::rowSums(counts[, cells_s, drop = FALSE])
+})
+
+pb_counts <- as.matrix(pb_counts)
+mode(pb_counts) <- "integer"  
+
+dim(pb_counts)  # 18129 x 4 
+colnames(pb_counts)
+
+y <- DGEList(counts = pb_counts, group = group)
+
+keep <- filterByExpr(y, group = group)
+y <- y[keep, , keep.lib.sizes = FALSE]
+
+y <- calcNormFactors(y)
+
+dim(y)
+
+design <- model.matrix(~ group)
+design
+
+y <- estimateDisp(y, design)
+
+fit <- glmQLFit(y, design)
+levels(group)
+
+
+qlf <- glmQLFTest(fit, coef = "grouprecurrence")
+res_edgeR <- topTags(qlf, n = Inf)
+res_df <- as.data.frame(res_edgeR)
+
+head(res_df)
+#save(res_df, file="res_df_edgeR.RData")
+#load("/Users/.../res_df_edgeR.RData")
+res_sig <- res_df[res_df$PValue < 0.005 & abs(res_df$logFC) > 2, ]
+```
+
+#edgeR pheatmap top 80 genes
+```{r, fig.height=10}
+#load("res_df_edgeR.RData")
+res_sig <- res_sig[order(res_sig$FDR), ]
+
+top80 <- res_sig[1:80, ]
+
+# up and down
+top80_up   <- top80[top80$logFC > 0, ]
+top80_down <- top80[top80$logFC < 0, ]
+
+top80_up_genes   <- rownames(top80_up)
+top80_down_genes <- rownames(top80_down)
+
+top80_up_genes #52
+top80_down_genes #28
+
+top_genes_edgeR_80 <- rownames(res_sig)[1:80] 
+
+
+logCPM <- edgeR::cpm(y, log = TRUE, prior.count = 1)   # genes x samples
+
+# Matrix top 80
+mat <- logCPM[top_genes_edgeR_80, , drop = FALSE]
+mat_scaled <- t(scale(t(mat)))
+ann_col <- coldata[colnames(mat_scaled), c("condition", "sample"), drop = FALSE]
+
+colnames(ann_col)
+ann_colors <- list(
+  sample = c(
+    "A" = "red",
+    "B" = "blue",
+    "C" = "deeppink",
+    "D" = "orange"
+  )
+)
+
+pheatmap(
+  mat_scaled,
+  annotation_col = ann_col,
+  annotation_colors = ann_colors,
+  show_rownames = TRUE,
+  clustering_distance_rows = "euclidean",
+  clustering_distance_cols = "euclidean",
+  clustering_method = "complete",
+  fontsize_row = 6,
+  main = "80 Differential expression genes (edgeR)")
+```
+
+#EdgeR analysis, statistic and export
+```{r}
+res_sig 
+
+top_genes_edgeR_80 <- rownames(top80)
+
+logCPM <- edgeR::cpm(y, log = TRUE, prior.count = 1)
+
+mat <- logCPM[top_genes_edgeR_80, , drop = FALSE]
+
+mat_scaled <- t(scale(t(mat)))
+
+ann_col <- coldata[colnames(mat_scaled), c("condition", "sample"), drop = FALSE]
+
+df_logCPM <- data.frame(
+  Gene = rownames(mat),
+  mat,
+  check.names = FALSE)
+
+df_scaled <- data.frame(
+  Gene = rownames(mat_scaled),
+  mat_scaled,
+  check.names = FALSE)
+
+df_stats <- data.frame(
+  Gene = rownames(top80),
+  top80[, c("logFC", "FDR"), drop = FALSE])
+
+df_stats$Direction <- ifelse(df_stats$logFC > 0, "Up", "Down")
+
+df_ann_col <- data.frame(
+  Sample = rownames(ann_col),
+  ann_col,
+  check.names = FALSE)
+#statistic files
+
+# wb <- createWorkbook()
+# 
+# addWorksheet(wb, "Top80_logCPM")
+# writeData(wb, "Top80_logCPM", df_logCPM)
+# 
+# addWorksheet(wb, "Top80_scaled_heatmap")
+# writeData(wb, "Top80_scaled_heatmap", df_scaled)
+# 
+# addWorksheet(wb, "Top80_stats")
+# writeData(wb, "Top80_stats", df_stats)
+# 
+# addWorksheet(wb, "Sample_annotation")
+# writeData(wb, "Sample_annotation", df_ann_col)
+# 
+# saveWorkbook(wb, "Top80_genes_heatmap_values.xlsx", overwrite = TRUE)
+```
+
+
+#analysis cluster
+```{r}
+meta_234 <- clusters_234@meta.data
+counts_234 <- GetAssayData(clusters_234, assay = "RNA", layer = "counts")
+
+table(meta_234$seurat_clusters)
+
+clusters <- sort(unique(meta_234$seurat_clusters))
+
+pb_counts_cluster <- sapply(clusters, function(cl) {
+  cells_cl <- rownames(meta_234)[meta_234$seurat_clusters == cl]
+  Matrix::rowSums(counts_234[, cells_cl, drop = FALSE])
+})
+
+pb_counts_cluster <- as.matrix(pb_counts_cluster)
+mode(pb_counts_cluster) <- "integer"
+colnames(pb_counts_cluster) <- paste0("Cluster_", clusters)
+
+dim(pb_counts_cluster)
+
+# logCPM
+logCPM_cluster <- edgeR::cpm(pb_counts_cluster, log = TRUE, prior.count = 1)
+
+# Hallmark
+m_hallmark <- msigdbr(species = "Homo sapiens", category = "H")
+
+hallmark_list <- m_hallmark |>
+  split(m_hallmark$gs_name) |>
+  lapply(function(df) unique(df$gene_symbol))
+
+# GSVA
+gsva_par <- gsvaParam(
+  exprData = as.matrix(logCPM_cluster),
+  geneSets = hallmark_list,
+  kcdf = "Gaussian",
+  minSize = 10
+)
+
+gsva_res_cluster <- gsva(gsva_par, verbose = TRUE)
+rownames(gsva_res_cluster) <- sub("^HALLMARK_", "", rownames(gsva_res_cluster))
+
+col_fun <- colorRamp2(
+  c(min(gsva_res_cluster), 0, max(gsva_res_cluster)),
+  c("#2166AC", "white", "#B2182B")
+)
+
+Heatmap(
+  as.matrix(gsva_res_cluster),
+  name = "GSVA score",
+  col = col_fun,
+  cluster_rows = TRUE,
+  cluster_columns = FALSE,
+  row_names_gp = gpar(fontsize = 9),
+  column_title = "Clusters",
+  column_names_rot = 0)
+```
+
+# DEGs analysis in cluster 2 healthy vs unhealthy
+```{r}
+Idents(epithelial4) <- epithelial4$Epithelial_subcluster
+table(Idents(epithelial4))
+
+cluster2 <- subset(epithelial4, idents = "2")
+
+meta <- cluster2@meta.data
+counts  <- GetAssayData(cluster2, assay = "RNA", layer = "counts")
+
+table(meta$sample_name)
+
+samples <- sort(unique(meta$sample_name))
+
+coldata <- data.frame(
+  sample = samples,
+  condition = ifelse(samples %in% c("A", "B"), "recurrence","healthy")
+)
+rownames(coldata) <- coldata$sample
+
+group <- factor(coldata$condition)
+
+pb_counts <- sapply(samples, function(s) {
+  cells_s <- rownames(meta)[meta$sample_name == s]
+  Matrix::rowSums(counts[, cells_s, drop = FALSE])
+})
+
+pb_counts <- as.matrix(pb_counts)
+mode(pb_counts) <- "integer"  
+
+dim(pb_counts)  # 18129 x 4 
+colnames(pb_counts)
+
+y <- DGEList(counts = pb_counts, group = group)
+
+keep <- filterByExpr(y, group = group)
+y <- y [keep, , keep.lib.sizes = FALSE]
+
+y <- calcNormFactors(y)
+
+dim(y)
+
+design <- model.matrix(~ group)
+y <- estimateDisp(y, design)
+
+fit <- glmQLFit(y, design)
+levels(group)
+
+
+qlf <- glmQLFTest(fit, coef = "grouprecurrence")
+res_edgeR <- topTags(qlf, n = Inf)
+res_df <- as.data.frame(res_edgeR)
+
+res_sig <- res_df[order(res_df$FDR ), ]
+
+top80 <- res_sig[1:80, ]
+top80_up   <- top80[top80$logFC > 0, ]
+top80_down <- top80[top80$logFC < 0, ]
+top80_up_genes   <- rownames(top80_up)
+top80_down_genes <- rownames(top80_down)
+
+top80_up_genes #52
+top80_down_genes #28
+
+top_genes_edgeR_80 <- rownames(res_sig)[1:80] 
+
+logCPM <- edgeR::cpm(y, log = TRUE, prior.count = 1)   # genes x samples
+mat <- logCPM[top_genes_edgeR_80, , drop = FALSE]
+mat_scaled <- t(scale(t(mat)))
+ann_col <- coldata[colnames(mat_scaled), c("condition", "sample"), drop = FALSE]
+
+colnames(ann_col)
+ann_colors <- list(
+  sample = c(
+    "A" = "red",
+    "B" = "blue",
+    "C" = "deeppink",
+    "D" = "orange"))
+
+
+pheatmap(
+  mat_scaled,
+  annotation_col = ann_col,
+  annotation_colors = ann_colors,
+  show_rownames = TRUE,
+  clustering_distance_rows = "euclidean",
+  clustering_distance_cols = "euclidean",
+  clustering_method = "complete",
+  fontsize_row = 6,
+  main = "80 Differential expression genes - Epithelial_subluster 2")
+```
+
+
+#significant genes cluster 2 vs other
+```{r}
+DefaultAssay(epithelial4) <- "RNA"
+Idents(epithelial4) <- epithelial4$Epithelial_subcluster
+
+meta <- epithelial4@meta.data
+counts <- GetAssayData(epithelial4, assay = "RNA", layer = "counts")
+
+stopifnot("sample_name" %in% colnames(meta))
+stopifnot("Epithelial_subcluster" %in% colnames(meta))
+
+stopifnot(all(colnames(epithelial4) %in% rownames(meta)))
+
+samples <- sort(unique(meta$sample_name))
+clusters <- sort(unique(as.character(meta$Epithelial_subcluster)))
+
+combos <- expand.grid(
+  cluster = clusters,
+  sample = samples,
+  stringsAsFactors = FALSE)
+
+pb <- sapply(seq_len(nrow(combos)), function(i) {
+  cl <- combos$cluster[i]
+  sm <- combos$sample[i]
+
+  cells_use <- rownames(meta)[
+    meta$Epithelial_subcluster == cl &
+    meta$sample_name == sm
+  ]
+
+  if (length(cells_use) == 0) {
+    rep(0, nrow(counts))
+  } else {
+    Matrix::rowSums(counts[, cells_use, drop = FALSE])
+  }
+})
+
+pb <- as.matrix(pb)
+rownames(pb) <- rownames(counts)
+colnames(pb) <- paste0("C", combos$cluster, "_", combos$sample)
+mode(pb) <- "integer"
+
+coldata <- data.frame(
+  sample_cluster = colnames(pb),
+  cluster = combos$cluster,
+  sample = combos$sample,
+  stringsAsFactors = FALSE
+)
+rownames(coldata) <- coldata$sample_cluster
+
+# cluster2 vs others
+coldata$group <- ifelse(coldata$cluster == "2", "cluster2", "others")
+coldata$group <- factor(coldata$group, levels = c("others", "cluster2"))
+
+table(coldata$group)
+table(coldata$cluster, coldata$sample)
+
+# edgeR
+y <- DGEList(counts = pb)
+keep <- filterByExpr(y, group = coldata$group)
+y <- y[keep, , keep.lib.sizes = FALSE]
+
+y <- calcNormFactors(y)
+
+design <- model.matrix(~ group, data = coldata)
+colnames(design)
+
+y <- estimateDisp(y, design)
+fit <- glmQLFit(y, design)
+
+qlf <- glmQLFTest(fit, coef = "groupcluster2")
+
+library(tibble)
+
+res <- topTags(qlf, n = Inf)$table %>%
+  as.data.frame() %>%
+  rownames_to_column("gene") %>%
+  arrange(FDR)
+
+# Up genes in cluster 2
+res_c2_up <- res %>%
+   filter(PValue < 0.05, logFC > 0.25) %>%
+  arrange(desc(logFC))
+
+# Down genes in cluster 2
+res_c2_down <- res %>%
+  filter(PValue < 0.05, logFC < -0.25) %>%
+    arrange(desc(logFC))
+
+head(res_c2_up, 20)
+head(res_c2_down, 20)
+
+# wb <- createWorkbook()
+# 
+# addWorksheet(wb, "Upregulated_cluster2")
+# addWorksheet(wb, "Downregulated_cluster2")
+# 
+# writeData(wb, "Upregulated_cluster2", res_c2_up)
+# writeData(wb, "Downregulated_cluster2", res_c2_down)
+# 
+# saveWorkbook(wb, "edgeR_cluster2_DE_genes.xlsx", overwrite = TRUE)
+
+```
+# cluster 2 statistic analysis scRNA vs pseudobulk genes
+```{r}
+#up genes cluster2 edger
+genes_to_test <- res_c2_up$gene 
+
+genes_present <- intersect(genes_to_test, rownames(cluster2))
+genes_missing <- setdiff(genes_to_test, rownames(cluster2))
+
+
+expr_df <- FetchData(
+  cluster2,
+  vars = c("sample_name", genes_present)
+) %>%
+  dplyr::filter(!is.na(sample_name)) %>%
+  dplyr::mutate(
+    sample_name = factor(sample_name, levels = c("A", "B", "C", "D")))
+
+expr_long <- expr_df %>%
+  tibble::rownames_to_column("cell_id") %>%
+  tidyr::pivot_longer(
+    cols = all_of(genes_present),
+    names_to = "gene",
+    values_to = "expression")
+
+expr_long2 <- expr_long %>%
+  dplyr::filter(
+    !is.na(expression),
+    is.finite(expression),
+    !is.na(sample_name),
+    !is.na(gene)
+  ) %>%
+  dplyr::mutate(
+    sample_name = factor(sample_name, levels = c("A", "B", "C", "D"))
+  )
+
+genes_testable <- expr_long2 %>%
+  dplyr::group_by(gene, sample_name) %>%
+  dplyr::summarise(
+    n_cells = dplyr::n(),
+    n_unique = dplyr::n_distinct(expression),
+    .groups = "drop"
+  ) %>%
+  dplyr::group_by(gene) %>%
+  dplyr::summarise(
+    n_groups_present = sum(n_cells > 0),
+    groups_with_variation = sum(n_unique > 1),
+    .groups = "drop"
+  ) %>%
+  dplyr::filter(
+    n_groups_present >= 2,
+    groups_with_variation >= 1
+  ) %>%
+  dplyr::pull(gene)
+
+expr_long3 <- expr_long2 %>%
+  dplyr::filter(gene %in% genes_testable)
+
+sample_pairs <- combn(c("A", "B", "C", "D"), 2, simplify = FALSE)
+
+safe_pairwise_wilcox_gene <- function(df_gene) {
+  gene_name <- unique(df_gene$gene)
+
+  purrr::map_dfr(sample_pairs, function(pair) {
+    g1 <- pair[1]
+    g2 <- pair[2]
+
+    x <- df_gene %>%
+      dplyr::filter(sample_name == g1) %>%
+      dplyr::pull(expression)
+
+    y <- df_gene %>%
+      dplyr::filter(sample_name == g2) %>%
+      dplyr::pull(expression)
+
+    # filtri minimi
+    if (length(x) < 1 || length(y) < 1) {
+      return(tibble::tibble(
+        gene = gene_name,
+        group1 = g1,
+        group2 = g2,
+        n1 = length(x),
+        n2 = length(y),
+        p = NA_real_,
+        statistic = NA_real_,
+        error = "missing group"
+      ))
+    }
+
+    # if both groups are constant and identical, test is not informative
+    if (length(unique(x)) == 1 && length(unique(y)) == 1 && unique(x) == unique(y)) {
+      return(tibble::tibble(
+        gene = gene_name,
+        group1 = g1,
+        group2 = g2,
+        n1 = length(x),
+        n2 = length(y),
+        p = NA_real_,
+        statistic = NA_real_,
+        error = "identical constant groups"
+      ))
+    }
+
+    res <- tryCatch(
+      stats::wilcox.test(x, y, exact = FALSE),
+      error = function(e) e
+    )
+
+    if (inherits(res, "error")) {
+      tibble::tibble(
+        gene = gene_name,
+        group1 = g1,
+        group2 = g2,
+        n1 = length(x),
+        n2 = length(y),
+        p = NA_real_,
+        statistic = NA_real_,
+        error = conditionMessage(res)
+      )
+    } else {
+      tibble::tibble(
+        gene = gene_name,
+        group1 = g1,
+        group2 = g2,
+        n1 = length(x),
+        n2 = length(y),
+        p = res$p.value,
+        statistic = unname(res$statistic),
+        error = NA_character_
+      )
+    }
+  }) %>%
+    dplyr::mutate(
+      p.adj = p.adjust(p, method = "BH"),
+      p.adj.signif = dplyr::case_when(
+        is.na(p.adj) ~ NA_character_,
+        p.adj <= 0.0001 ~ "****",
+        p.adj <= 0.001 ~ "***",
+        p.adj <= 0.01 ~ "**",
+        p.adj <= 0.05 ~ "*",
+        TRUE ~ "ns"
+      )
+    )
+}
+
+wilcox_res <- expr_long3 %>%
+  dplyr::group_by(gene) %>%
+  tidyr::nest() %>%
+  dplyr::mutate(test = purrr::map(data, safe_pairwise_wilcox_gene)) %>%
+  tidyr::unnest(test) %>%
+  dplyr::select(-data) %>%
+  dplyr::ungroup() %>%
+  dplyr::arrange(gene, p.adj)
+
+# Kruskal 
+safe_kruskal_gene <- function(df_gene) {
+  gene_name <- unique(df_gene$gene)
+
+  res <- tryCatch(
+    stats::kruskal.test(expression ~ sample_name, data = df_gene),
+    error = function(e) e
+  )
+
+  if (inherits(res, "error")) {
+    tibble::tibble(
+      gene = gene_name,
+      statistic = NA_real_,
+      df = NA_real_,
+      p = NA_real_,
+      error = conditionMessage(res)
+    )
+  } else {
+    tibble::tibble(
+      gene = gene_name,
+      statistic = unname(res$statistic),
+      df = unname(res$parameter),
+      p = res$p.value,
+      error = NA_character_
+    )
+  }
+}
+
+kruskal_res <- expr_long3 %>%
+  dplyr::group_by(gene) %>%
+  tidyr::nest() %>%
+  dplyr::mutate(test = purrr::map(data, safe_kruskal_gene)) %>%
+  tidyr::unnest(test) %>%
+  dplyr::select(-data) %>%
+  dplyr::ungroup() %>%
+  dplyr::arrange(p)
+
+sig_genes_pairwise <- wilcox_res %>%
+  dplyr::filter(!is.na(p.adj), p.adj < 0.05) %>%
+  dplyr::distinct(gene)
+
+sig_genes_kruskal <- kruskal_res %>%
+  dplyr::filter(!is.na(p), p < 0.05) %>%
+  dplyr::distinct(gene)
+
+sig_genes_both <- dplyr::inner_join(
+  sig_genes_pairwise,
+  sig_genes_kruskal,
+  by = "gene"
+)
+
+wilcox_sig <- wilcox_res %>%
+  dplyr::filter(!is.na(p.adj), p.adj < 0.05) %>%
+  dplyr::arrange(gene, p.adj)
+
+# wb <- openxlsx::createWorkbook()
+# 
+# openxlsx::addWorksheet(wb, "Kruskal_all")
+# openxlsx::addWorksheet(wb, "Wilcoxon_all")
+# openxlsx::addWorksheet(wb, "Wilcoxon_significant")
+# openxlsx::addWorksheet(wb, "Significant_pairwise_genes")
+# openxlsx::addWorksheet(wb, "Significant_both")
+# openxlsx::addWorksheet(wb, "Wilcoxon_errors")
+# openxlsx::addWorksheet(wb, "Kruskal_errors")
+# 
+# openxlsx::writeData(wb, "Kruskal_all", kruskal_res)
+# openxlsx::writeData(wb, "Wilcoxon_all", wilcox_res)
+# openxlsx::writeData(wb, "Wilcoxon_significant", wilcox_sig)
+# openxlsx::writeData(wb, "Significant_pairwise_genes", sig_genes_pairwise)
+# openxlsx::writeData(wb, "Significant_both", sig_genes_both)
+# 
+# openxlsx::saveWorkbook(wb, "cluster2_gene_stats_robust.xlsx", overwrite = TRUE)
+```
+
+#analysis DEGs in cluster 3 
+```{r}
+cluster3 <- subset(epithelial4, idents = "3")
+
+meta <- cluster3@meta.data
+counts <- GetAssayData(cluster3, assay = "RNA", layer = "counts")
+
+table(meta$sample_name)
+
+samples <- sort(unique(meta$sample_name))
+
+coldata <- data.frame(
+  sample = samples,
+  condition = ifelse(samples %in% c("A", "B"), "recurrence","healthy")
+)
+rownames(coldata) <- coldata$sample
+coldata
+
+group <- factor(coldata$condition)
+group
+
+pb_counts <- sapply(samples, function(s) {
+  cells_s <- rownames(meta)[meta$sample_name == s]
+  Matrix::rowSums(counts[, cells_s, drop = FALSE])
+})
+
+pb_counts <- as.matrix(pb_counts)
+mode(pb_counts) <- "integer"  
+
+dim(pb_counts)  # 18129 x 4 
+colnames(pb_counts)
+
+y <- DGEList(counts = pb_counts, group = group)
+
+keep <- filterByExpr(y, group = group)
+y <- y[keep, , keep.lib.sizes = FALSE]
+y <- calcNormFactors(y)
+
+dim(y)
+
+design <- model.matrix(~ group)
+design
+
+y <- estimateDisp(y, design)
+
+fit <- glmQLFit(y, design)
+levels(group)
+
+
+qlf <- glmQLFTest(fit, coef = "grouprecurrence")
+res_edgeR <- topTags(qlf, n = Inf)
+res_df <- as.data.frame(res_edgeR)
+
+res_sig <- res_df[order(res_df$FDR ), ]
+
+top80 <- res_sig[1:80, ]
+
+top80_up   <- top80[top80$logFC > 0, ]
+top80_down <- top80[top80$logFC < 0, ]
+
+top80_up_genes   <- rownames(top80_up)
+top80_down_genes <- rownames(top80_down)
+
+top80_up_genes #52
+top80_down_genes #28
+
+top_genes_edgeR_80 <- rownames(res_sig)[1:80] 
+
+
+logCPM <- edgeR::cpm(y, log = TRUE, prior.count = 1)   # geni x campioni
+
+mat <- logCPM[top_genes_edgeR_80, , drop = FALSE]
+mat_scaled <- t(scale(t(mat)))
+ann_col <- coldata[colnames(mat_scaled), c("condition", "sample"), drop = FALSE]
+
+colnames(ann_col)
+ann_colors <- list(
+  sample = c(
+    "A" = "red",
+    "B" = "blue",
+    "C" = "deeppink",
+    "D" = "orange"
+  )
+)
+
+
+pheatmap(
+  mat_scaled,
+  annotation_col = ann_col,
+  annotation_colors = ann_colors,
+  show_rownames = TRUE,
+  clustering_distance_rows = "euclidean",
+  clustering_distance_cols = "euclidean",
+  clustering_method = "complete",
+  fontsize_row = 6,
+  main = "80 Differential expression genes - Epithelial_subluster 3")
+```
+
+#cluster3
+```{r}
+obj_c3 <- subset(epithelial4, idents = "3")
+
+meta_c3 <- obj_c3@meta.data
+counts_c3 <- GetAssayData(obj_c3, assay = "RNA", layer = "counts")
+
+samps_c3 <- sort(unique(meta_c3$sample_name))
+
+coldata_c3 <- data.frame(
+  sample = samps_c3,
+  condition = ifelse(samps_c3 %in% c("A","B"), "recurrence", "healthy")
+)
+rownames(coldata_c3) <- coldata_c3$sample
+group_c3 <- factor(coldata_c3$condition)
+
+pb_c3 <- sapply(samps_c3, function(ss) {
+  cells_c3 <- rownames(meta_c3)[meta_c3$sample_name == ss]
+  Matrix::rowSums(counts_c3[, cells_c3, drop = FALSE])
+})
+pb_c3 <- as.matrix(pb_c3)
+mode(pb_c3) <- "integer"
+
+y_c3 <- edgeR::DGEList(counts = pb_c3, group = group_c3)
+keep_c3 <- edgeR::filterByExpr(y_c3, group = group_c3)
+y_c3 <- y_c3[keep_c3, , keep.lib.sizes = FALSE]
+y_c3 <- edgeR::calcNormFactors(y_c3)
+
+design_c3 <- model.matrix(~ group_c3)
+y_c3 <- edgeR::estimateDisp(y_c3, design_c3)
+fit_c3 <- edgeR::glmQLFit(y_c3, design_c3)
+qlf_c3 <- edgeR::glmQLFTest(fit_c3, coef = "group_c3recurrence")
+
+tt_c3 <- edgeR::topTags(qlf_c3, n = Inf)
+res_c3 <- as.data.frame(tt_c3)
+resord_c3 <- res_c3[order(res_c3$FDR), ]
+
+ranks_c3 <- resord_c3$logFC
+names(ranks_c3) <- rownames(resord_c3)
+ranks_c3 <- sort(ranks_c3, decreasing = TRUE)
+
+msig_c3 <- msigdbr::msigdbr(species = "Homo sapiens", category = "H")
+hall_c3 <- split(msig_c3$gene_symbol, msig_c3$gs_name)
+
+fgsea_c3 <- fgsea::fgsea(pathways = hall_c3, stats = ranks_c3, minSize = 10, maxSize = 500)
+fgsea_c3 <- fgsea_c3[order(fgsea_c3$padj), ]
+
+plot_c3 <- fgsea_c3 %>%
+  dplyr::as_tibble() %>%
+  dplyr::filter(padj < 0.05) %>%
+  dplyr::slice_head(n = 25) %>%
+  dplyr::mutate(
+    pathway = gsub("^HALLMARK_", "", pathway),
+    pathway = factor(pathway, levels = rev(pathway)),
+    dir = ifelse(NES > 0, "UP", "DOWN")
+  )
+
+ggplot2::ggplot(plot_c3, ggplot2::aes(x = pathway, y = NES, fill = dir)) +
+  ggplot2::geom_col() +
+  ggplot2::coord_flip() +
+  ggplot2::scale_fill_manual(values = c("UP" = "#B2182B", "DOWN" = "#2166AC")) +
+  ggplot2::labs(x = "", y = "NES", title = "Hallmark pathway enrichment (fgsea) cluster 3") +
+  ggplot2::theme_minimal(base_size = 13)
+```
+
+#significant genes cluster 3 vs other
+```{r}
+DefaultAssay(epithelial4) <- "RNA"
+Idents(epithelial4) <- epithelial4$Epithelial_subcluster
+
+meta <- epithelial4@meta.data
+counts <- GetAssayData(epithelial4, assay = "RNA", layer = "counts")
+
+stopifnot("sample_name" %in% colnames(meta))
+stopifnot("Epithelial_subcluster" %in% colnames(meta))
+
+stopifnot(all(colnames(epithelial4) %in% rownames(meta)))
+
+samples <- sort(unique(meta$sample_name))
+clusters <- sort(unique(as.character(meta$Epithelial_subcluster)))
+
+combos <- expand.grid(
+  cluster = clusters,
+  sample = samples,
+  stringsAsFactors = FALSE)
+
+pb <- sapply(seq_len(nrow(combos)), function(i) {
+  cl <- combos$cluster[i]
+  sm <- combos$sample[i]
+
+  cells_use <- rownames(meta)[
+    meta$Epithelial_subcluster == cl &
+    meta$sample_name == sm
+  ]
+
+  if (length(cells_use) == 0) {
+    rep(0, nrow(counts))
+  } else {
+    Matrix::rowSums(counts[, cells_use, drop = FALSE])
+  }
+})
+
+pb <- as.matrix(pb)
+rownames(pb) <- rownames(counts)
+colnames(pb) <- paste0("C", combos$cluster, "_", combos$sample)
+mode(pb) <- "integer"
+
+coldata <- data.frame(
+  sample_cluster = colnames(pb),
+  cluster = combos$cluster,
+  sample = combos$sample,
+  stringsAsFactors = FALSE
+)
+rownames(coldata) <- coldata$sample_cluster
+
+# cluster3 vs others
+coldata$group <- ifelse(coldata$cluster == "3", "cluster3", "others")
+coldata$group <- factor(coldata$group, levels = c("others", "cluster3"))
+
+table(coldata$group)
+table(coldata$cluster, coldata$sample)
+
+# edgeR
+y <- DGEList(counts = pb)
+keep <- filterByExpr(y, group = coldata$group)
+y <- y[keep, , keep.lib.sizes = FALSE]
+
+y <- calcNormFactors(y)
+
+design <- model.matrix(~ group, data = coldata)
+colnames(design)
+
+y <- estimateDisp(y, design)
+fit <- glmQLFit(y, design)
+
+qlf <- glmQLFTest(fit, coef = "groupcluster3")
+
+res <- topTags(qlf, n = Inf)$table %>%
+  as.data.frame() %>%
+  rownames_to_column("gene") %>%
+  arrange(FDR)
+
+# Up genes in cluster 3
+res_c3_up <- res %>%
+   filter(PValue < 0.05, logFC > 0.25) %>%
+  arrange(desc(logFC))
+
+# Down genes in cluster 3
+res_c3_down <- res %>%
+  filter(PValue < 0.05, logFC < -0.25) %>%
+    arrange(desc(logFC))
+
+head(res_c3_up, 20)
+head(res_c3_down, 20)
+
+# wb <- createWorkbook()
+# 
+# addWorksheet(wb, "Upregulated_cluster3")
+# addWorksheet(wb, "Downregulated_cluster3")
+# 
+# writeData(wb, "Upregulated_cluster3", res_c3_up)
+# writeData(wb, "Downregulated_cluster3", res_c3_down)
+# 
+# saveWorkbook(wb, "edgeR_cluster3_DE_genes.xlsx", overwrite = TRUE)
+
+```
+# cluster 3 statistic analysis scRNA vs pseudobulk genes
+```{r}
+#up genes cluster3 edger
+genes_to_test <- res_c3_up$gene 
+
+genes_present <- intersect(genes_to_test, rownames(cluster3))
+genes_missing <- setdiff(genes_to_test, rownames(cluster3))
+
+
+expr_df <- FetchData(
+  cluster3,
+  vars = c("sample_name", genes_present)
+) %>%
+  dplyr::filter(!is.na(sample_name)) %>%
+  dplyr::mutate(
+    sample_name = factor(sample_name, levels = c("A", "B", "C", "D")))
+
+expr_long <- expr_df %>%
+  tibble::rownames_to_column("cell_id") %>%
+  tidyr::pivot_longer(
+    cols = all_of(genes_present),
+    names_to = "gene",
+    values_to = "expression")
+
+expr_long2 <- expr_long %>%
+  dplyr::filter(
+    !is.na(expression),
+    is.finite(expression),
+    !is.na(sample_name),
+    !is.na(gene)
+  ) %>%
+  dplyr::mutate(
+    sample_name = factor(sample_name, levels = c("A", "B", "C", "D"))
+  )
+
+genes_testable <- expr_long2 %>%
+  dplyr::group_by(gene, sample_name) %>%
+  dplyr::summarise(
+    n_cells = dplyr::n(),
+    n_unique = dplyr::n_distinct(expression),
+    .groups = "drop"
+  ) %>%
+  dplyr::group_by(gene) %>%
+  dplyr::summarise(
+    n_groups_present = sum(n_cells > 0),
+    groups_with_variation = sum(n_unique > 1),
+    .groups = "drop"
+  ) %>%
+  dplyr::filter(
+    n_groups_present >= 2,
+    groups_with_variation >= 1
+  ) %>%
+  dplyr::pull(gene)
+
+expr_long3 <- expr_long2 %>%
+  dplyr::filter(gene %in% genes_testable)
+
+sample_pairs <- combn(c("A", "B", "C", "D"), 2, simplify = FALSE)
+
+safe_pairwise_wilcox_gene <- function(df_gene) {
+  gene_name <- unique(df_gene$gene)
+
+  purrr::map_dfr(sample_pairs, function(pair) {
+    g1 <- pair[1]
+    g2 <- pair[2]
+
+    x <- df_gene %>%
+      dplyr::filter(sample_name == g1) %>%
+      dplyr::pull(expression)
+
+    y <- df_gene %>%
+      dplyr::filter(sample_name == g2) %>%
+      dplyr::pull(expression)
+
+    # filtri minimi
+    if (length(x) < 1 || length(y) < 1) {
+      return(tibble::tibble(
+        gene = gene_name,
+        group1 = g1,
+        group2 = g2,
+        n1 = length(x),
+        n2 = length(y),
+        p = NA_real_,
+        statistic = NA_real_,
+        error = "missing group"
+      ))
+    }
+
+    # if both groups are constant and identical, test is not informative
+    if (length(unique(x)) == 1 && length(unique(y)) == 1 && unique(x) == unique(y)) {
+      return(tibble::tibble(
+        gene = gene_name,
+        group1 = g1,
+        group2 = g2,
+        n1 = length(x),
+        n2 = length(y),
+        p = NA_real_,
+        statistic = NA_real_,
+        error = "identical constant groups"
+      ))
+    }
+
+    res <- tryCatch(
+      stats::wilcox.test(x, y, exact = FALSE),
+      error = function(e) e
+    )
+
+    if (inherits(res, "error")) {
+      tibble::tibble(
+        gene = gene_name,
+        group1 = g1,
+        group2 = g2,
+        n1 = length(x),
+        n2 = length(y),
+        p = NA_real_,
+        statistic = NA_real_,
+        error = conditionMessage(res)
+      )
+    } else {
+      tibble::tibble(
+        gene = gene_name,
+        group1 = g1,
+        group2 = g2,
+        n1 = length(x),
+        n2 = length(y),
+        p = res$p.value,
+        statistic = unname(res$statistic),
+        error = NA_character_
+      )
+    }
+  }) %>%
+    dplyr::mutate(
+      p.adj = p.adjust(p, method = "BH"),
+      p.adj.signif = dplyr::case_when(
+        is.na(p.adj) ~ NA_character_,
+        p.adj <= 0.0001 ~ "****",
+        p.adj <= 0.001 ~ "***",
+        p.adj <= 0.01 ~ "**",
+        p.adj <= 0.05 ~ "*",
+        TRUE ~ "ns"
+      )
+    )
+}
+
+wilcox_res <- expr_long3 %>%
+  dplyr::group_by(gene) %>%
+  tidyr::nest() %>%
+  dplyr::mutate(test = purrr::map(data, safe_pairwise_wilcox_gene)) %>%
+  tidyr::unnest(test) %>%
+  dplyr::select(-data) %>%
+  dplyr::ungroup() %>%
+  dplyr::arrange(gene, p.adj)
+
+# Kruskal 
+safe_kruskal_gene <- function(df_gene) {
+  gene_name <- unique(df_gene$gene)
+
+  res <- tryCatch(
+    stats::kruskal.test(expression ~ sample_name, data = df_gene),
+    error = function(e) e
+  )
+
+  if (inherits(res, "error")) {
+    tibble::tibble(
+      gene = gene_name,
+      statistic = NA_real_,
+      df = NA_real_,
+      p = NA_real_,
+      error = conditionMessage(res)
+    )
+  } else {
+    tibble::tibble(
+      gene = gene_name,
+      statistic = unname(res$statistic),
+      df = unname(res$parameter),
+      p = res$p.value,
+      error = NA_character_
+    )
+  }
+}
+
+kruskal_res <- expr_long3 %>%
+  dplyr::group_by(gene) %>%
+  tidyr::nest() %>%
+  dplyr::mutate(test = purrr::map(data, safe_kruskal_gene)) %>%
+  tidyr::unnest(test) %>%
+  dplyr::select(-data) %>%
+  dplyr::ungroup() %>%
+  dplyr::arrange(p)
+
+sig_genes_pairwise <- wilcox_res %>%
+  dplyr::filter(!is.na(p.adj), p.adj < 0.05) %>%
+  dplyr::distinct(gene)
+
+sig_genes_kruskal <- kruskal_res %>%
+  dplyr::filter(!is.na(p), p < 0.05) %>%
+  dplyr::distinct(gene)
+
+sig_genes_both <- dplyr::inner_join(
+  sig_genes_pairwise,
+  sig_genes_kruskal,
+  by = "gene"
+)
+
+wilcox_sig <- wilcox_res %>%
+  dplyr::filter(!is.na(p.adj), p.adj < 0.05) %>%
+  dplyr::arrange(gene, p.adj)
+
+# wb <- openxlsx::createWorkbook()
+# 
+# openxlsx::addWorksheet(wb, "Kruskal_all")
+# openxlsx::addWorksheet(wb, "Wilcoxon_all")
+# openxlsx::addWorksheet(wb, "Wilcoxon_significant")
+# openxlsx::addWorksheet(wb, "Significant_pairwise_genes")
+# openxlsx::addWorksheet(wb, "Significant_both")
+# openxlsx::addWorksheet(wb, "Wilcoxon_errors")
+# openxlsx::addWorksheet(wb, "Kruskal_errors")
+# 
+# openxlsx::writeData(wb, "Kruskal_all", kruskal_res)
+# openxlsx::writeData(wb, "Wilcoxon_all", wilcox_res)
+# openxlsx::writeData(wb, "Wilcoxon_significant", wilcox_sig)
+# openxlsx::writeData(wb, "Significant_pairwise_genes", sig_genes_pairwise)
+# openxlsx::writeData(wb, "Significant_both", sig_genes_both)
+# 
+# openxlsx::saveWorkbook(wb, "cluster3_gene_stats_robust.xlsx", overwrite = TRUE)
+```
+
+#analysis DEGs cluster 4
+```{r}
+cluster4 <- subset(epithelial4, idents = "4")
+
+meta <- cluster4@meta.data
+counts <- GetAssayData(cluster4, assay = "RNA", layer = "counts")
+
+table(meta$sample_name)
+
+samples <- sort(unique(meta$sample_name))
+
+coldata <- data.frame(
+  sample = samples,
+  condition = ifelse(samples %in% c("A", "B"), "recurrence","healthy")
+)
+rownames(coldata) <- coldata$sample
+coldata
+
+group <- factor(coldata$condition)  
+
+pb_counts <- sapply(samples, function(s) {
+  cells_s <- rownames(meta)[meta$sample_name == s]
+  Matrix::rowSums(counts[, cells_s, drop = FALSE])
+})
+
+pb_counts <- as.matrix(pb_counts)
+mode(pb_counts) <- "integer"  
+
+dim(pb_counts)  # 18129 x 4 
+colnames(pb_counts)
+
+y <- DGEList(counts = pb_counts, group = group)
+keep <- filterByExpr(y, group = group)
+y <- y[keep, , keep.lib.sizes = FALSE]
+
+y <- calcNormFactors(y)
+
+dim(y)
+
+design <- model.matrix(~ group)
+design
+
+y <- estimateDisp(y, design)
+
+fit <- glmQLFit(y, design)
+levels(group)
+
+
+qlf <- glmQLFTest(fit, coef = "grouprecurrence")
+res_edgeR <- topTags(qlf, n = Inf)
+res_df <- as.data.frame(res_edgeR)
+
+res_sig <- res_df[order(res_df$FDR ), ]
+
+top80 <- res_sig[1:80, ]
+top80_up   <- top80[top80$logFC > 0, ]
+top80_down <- top80[top80$logFC < 0, ]
+
+top80_up_genes   <- rownames(top80_up)
+top80_down_genes <- rownames(top80_down)
+
+top80_up_genes 
+top80_down_genes 
+
+top_genes_edgeR_80 <- rownames(res_sig)[1:80] 
+
+
+logCPM <- edgeR::cpm(y, log = TRUE, prior.count = 1)
+
+# Matrix for only top 80 genes
+mat <- logCPM[top_genes_edgeR_80, , drop = FALSE]
+mat_scaled <- t(scale(t(mat)))
+ann_col <- coldata[colnames(mat_scaled), c("condition", "sample"), drop = FALSE]
+
+colnames(ann_col)
+ann_colors <- list(
+  sample = c(
+    "A" = "red",
+    "B" = "blue",
+    "C" = "deeppink",
+    "D" = "orange"
+  )
+)
+pheatmap(
+  mat_scaled,
+  annotation_col = ann_col,
+  annotation_colors = ann_colors,
+  show_rownames = TRUE,
+  clustering_distance_rows = "euclidean",
+  clustering_distance_cols = "euclidean",
+  clustering_method = "complete",
+  fontsize_row = 6,
+  main = "80 Differential expression genes - Epithelial_subluster 2"
+)
+
+
+CD <- c("C","D")
+AB <- c("A","B")
+
+score_CD <- rowMeans(mat[, CD, drop = FALSE]) - rowMeans(mat[, AB, drop = FALSE])
+
+ord <- order(score_CD, decreasing = TRUE)
+mat_scaled_ord <- mat_scaled[ord, , drop = FALSE]
+
+pheatmap(
+  mat_scaled_ord,
+  annotation_col = ann_col,
+  annotation_colors = ann_colors,
+  show_rownames = TRUE,
+  cluster_rows = FALSE,       
+  clustering_distance_rows = "euclidean",
+  clustering_distance_cols = "euclidean",
+  clustering_method = "complete",
+  fontsize_row = 6,
+  main = "80 DE genes - Cluster 4 (C/D up on top)")
+```
+
+# cluster 4 statistic analysis scRNA vs pseudobulk genes
+```{r}
+DefaultAssay(epithelial4) <- "RNA"
+Idents(epithelial4) <- epithelial4$Epithelial_subcluster
+
+meta <- epithelial4@meta.data
+counts <- GetAssayData(epithelial4, assay = "RNA", layer = "counts")
+stopifnot("sample_name" %in% colnames(meta))
+stopifnot("Epithelial_subcluster" %in% colnames(meta))
+
+stopifnot(all(colnames(epithelial4) %in% rownames(meta)))
+
+samples <- sort(unique(meta$sample_name))
+clusters <- sort(unique(as.character(meta$Epithelial_subcluster)))
+
+combos <- expand.grid(
+  cluster = clusters,
+  sample = samples,
+  stringsAsFactors = FALSE
+)
+
+pb <- sapply(seq_len(nrow(combos)), function(i) {
+  cl <- combos$cluster[i]
+  sm <- combos$sample[i]
+
+  cells_use <- rownames(meta)[
+    meta$Epithelial_subcluster == cl &
+    meta$sample_name == sm
+  ]
+
+  if (length(cells_use) == 0) {
+    rep(0, nrow(counts))
+  } else {
+    Matrix::rowSums(counts[, cells_use, drop = FALSE])
+  }
+})
+
+pb <- as.matrix(pb)
+rownames(pb) <- rownames(counts)
+colnames(pb) <- paste0("C", combos$cluster, "_", combos$sample)
+mode(pb) <- "integer"
+
+coldata <- data.frame(
+  sample_cluster = colnames(pb),
+  cluster = combos$cluster,
+  sample = combos$sample,
+  stringsAsFactors = FALSE
+)
+rownames(coldata) <- coldata$sample_cluster
+
+coldata$group <- ifelse(coldata$cluster == "4", "cluster4", "others")
+coldata$group <- factor(coldata$group, levels = c("others", "cluster4"))
+
+table(coldata$group)
+table(coldata$cluster, coldata$sample)
+
+y <- DGEList(counts = pb)
+keep <- filterByExpr(y, group = coldata$group)
+y <- y[keep, , keep.lib.sizes = FALSE]
+
+y <- calcNormFactors(y)
+
+design <- model.matrix(~ group, data = coldata)
+colnames(design)
+
+
+y <- estimateDisp(y, design)
+fit <- glmQLFit(y, design)
+
+qlf <- glmQLFTest(fit, coef = "groupcluster4")
+
+res <- topTags(qlf, n = Inf)$table %>%
+  as.data.frame() %>%
+  rownames_to_column("gene") %>%
+  arrange(FDR)
+
+# Up genes in cluster 4
+res_c4_up <- res %>%
+   filter(PValue < 0.05, logFC > 0.25) %>%
+  arrange(desc(logFC))
+
+#  Down genes in cluster 4
+res_c4_down <- res %>%
+  filter(PValue < 0.05, logFC < -0.25) %>%
+    arrange(desc(logFC))
+
+head(res_c4_up, 20)
+head(res_c4_down, 20)
+
+# write.xlsx(res_c4_up, "edgeR_cluster4_up_vs_others.xlsx", rowNames = FALSE)
+# write.xlsx(res_c4_down, "edgeR_cluster4_down_vs_others.xlsx", rowNames = FALSE)
+
+```
+
+```{r}
+#up genes cluster4 edger
+genes_to_test <- res_c4_up$gene
+
+genes_present <- intersect(genes_to_test, rownames(cluster4))
+genes_missing <- setdiff(genes_to_test, rownames(cluster4))
+
+
+expr_df <- FetchData(
+  cluster4,
+  vars = c("sample_name", genes_present)
+) %>%
+  dplyr::filter(!is.na(sample_name)) %>%
+  dplyr::mutate(
+    sample_name = factor(sample_name, levels = c("A", "B", "C", "D")))
+
+expr_long <- expr_df %>%
+  tibble::rownames_to_column("cell_id") %>%
+  tidyr::pivot_longer(
+    cols = all_of(genes_present),
+    names_to = "gene",
+    values_to = "expression")
+
+expr_long2 <- expr_long %>%
+  dplyr::filter(
+    !is.na(expression),
+    is.finite(expression),
+    !is.na(sample_name),
+    !is.na(gene)
+  ) %>%
+  dplyr::mutate(
+    sample_name = factor(sample_name, levels = c("A", "B", "C", "D"))
+  )
+
+genes_testable <- expr_long2 %>%
+  dplyr::group_by(gene, sample_name) %>%
+  dplyr::summarise(
+    n_cells = dplyr::n(),
+    n_unique = dplyr::n_distinct(expression),
+    .groups = "drop"
+  ) %>%
+  dplyr::group_by(gene) %>%
+  dplyr::summarise(
+    n_groups_present = sum(n_cells > 0),
+    groups_with_variation = sum(n_unique > 1),
+    .groups = "drop"
+  ) %>%
+  dplyr::filter(
+    n_groups_present >= 2,
+    groups_with_variation >= 1
+  ) %>%
+  dplyr::pull(gene)
+
+expr_long3 <- expr_long2 %>%
+  dplyr::filter(gene %in% genes_testable)
+
+# all couple samples
+sample_pairs <- combn(c("A", "B", "C", "D"), 2, simplify = FALSE)
+
+safe_pairwise_wilcox_gene <- function(df_gene) {
+  gene_name <- unique(df_gene$gene)
+
+  purrr::map_dfr(sample_pairs, function(pair) {
+    g1 <- pair[1]
+    g2 <- pair[2]
+
+    x <- df_gene %>%
+      dplyr::filter(sample_name == g1) %>%
+      dplyr::pull(expression)
+
+    y <- df_gene %>%
+      dplyr::filter(sample_name == g2) %>%
+      dplyr::pull(expression)
+
+    # filtri minimi
+    if (length(x) < 1 || length(y) < 1) {
+      return(tibble::tibble(
+        gene = gene_name,
+        group1 = g1,
+        group2 = g2,
+        n1 = length(x),
+        n2 = length(y),
+        p = NA_real_,
+        statistic = NA_real_,
+        error = "missing group"
+      ))
+    }
+
+    # if both groups are constant and identical, test is not informative
+    if (length(unique(x)) == 1 && length(unique(y)) == 1 && unique(x) == unique(y)) {
+      return(tibble::tibble(
+        gene = gene_name,
+        group1 = g1,
+        group2 = g2,
+        n1 = length(x),
+        n2 = length(y),
+        p = NA_real_,
+        statistic = NA_real_,
+        error = "identical constant groups"
+      ))
+    }
+
+    res <- tryCatch(
+      stats::wilcox.test(x, y, exact = FALSE),
+      error = function(e) e
+    )
+
+    if (inherits(res, "error")) {
+      tibble::tibble(
+        gene = gene_name,
+        group1 = g1,
+        group2 = g2,
+        n1 = length(x),
+        n2 = length(y),
+        p = NA_real_,
+        statistic = NA_real_,
+        error = conditionMessage(res)
+      )
+    } else {
+      tibble::tibble(
+        gene = gene_name,
+        group1 = g1,
+        group2 = g2,
+        n1 = length(x),
+        n2 = length(y),
+        p = res$p.value,
+        statistic = unname(res$statistic),
+        error = NA_character_
+      )
+    }
+  }) %>%
+    dplyr::mutate(
+      p.adj = p.adjust(p, method = "BH"),
+      p.adj.signif = dplyr::case_when(
+        is.na(p.adj) ~ NA_character_,
+        p.adj <= 0.0001 ~ "****",
+        p.adj <= 0.001 ~ "***",
+        p.adj <= 0.01 ~ "**",
+        p.adj <= 0.05 ~ "*",
+        TRUE ~ "ns"
+      )
+    )
+}
+
+wilcox_res <- expr_long3 %>%
+  dplyr::group_by(gene) %>%
+  tidyr::nest() %>%
+  dplyr::mutate(test = purrr::map(data, safe_pairwise_wilcox_gene)) %>%
+  tidyr::unnest(test) %>%
+  dplyr::select(-data) %>%
+  dplyr::ungroup() %>%
+  dplyr::arrange(gene, p.adj)
+
+# globa Kruskal
+safe_kruskal_gene <- function(df_gene) {
+  gene_name <- unique(df_gene$gene)
+
+  res <- tryCatch(
+    stats::kruskal.test(expression ~ sample_name, data = df_gene),
+    error = function(e) e
+  )
+
+  if (inherits(res, "error")) {
+    tibble::tibble(
+      gene = gene_name,
+      statistic = NA_real_,
+      df = NA_real_,
+      p = NA_real_,
+      error = conditionMessage(res)
+    )
+  } else {
+    tibble::tibble(
+      gene = gene_name,
+      statistic = unname(res$statistic),
+      df = unname(res$parameter),
+      p = res$p.value,
+      error = NA_character_
+    )
+  }
+}
+
+kruskal_res <- expr_long3 %>%
+  dplyr::group_by(gene) %>%
+  tidyr::nest() %>%
+  dplyr::mutate(test = purrr::map(data, safe_kruskal_gene)) %>%
+  tidyr::unnest(test) %>%
+  dplyr::select(-data) %>%
+  dplyr::ungroup() %>%
+  dplyr::arrange(p)
+
+sig_genes_pairwise <- wilcox_res %>%
+  dplyr::filter(!is.na(p.adj), p.adj < 0.05) %>%
+  dplyr::distinct(gene)
+
+sig_genes_kruskal <- kruskal_res %>%
+  dplyr::filter(!is.na(p), p < 0.05) %>%
+  dplyr::distinct(gene)
+
+sig_genes_both <- dplyr::inner_join(
+  sig_genes_pairwise,
+  sig_genes_kruskal,
+  by = "gene"
+)
+
+wilcox_sig <- wilcox_res %>%
+  dplyr::filter(!is.na(p.adj), p.adj < 0.05) %>%
+  dplyr::arrange(gene, p.adj)
+
+# wb <- openxlsx::createWorkbook()
+# 
+# openxlsx::addWorksheet(wb, "Kruskal_all")
+# openxlsx::addWorksheet(wb, "Wilcoxon_all")
+# openxlsx::addWorksheet(wb, "Wilcoxon_significant")
+# openxlsx::addWorksheet(wb, "Significant_pairwise_genes")
+# openxlsx::addWorksheet(wb, "Significant_both")
+# 
+# openxlsx::writeData(wb, "Kruskal_all", kruskal_res)
+# openxlsx::writeData(wb, "Wilcoxon_all", wilcox_res)
+# openxlsx::writeData(wb, "Wilcoxon_significant", wilcox_sig)
+# openxlsx::writeData(wb, "Significant_pairwise_genes", sig_genes_pairwise)
+# openxlsx::writeData(wb, "Significant_both", sig_genes_both)
+# openxlsx::writeData(wb, "Wilcoxon_errors", wilcox_errors)
+# openxlsx::writeData(wb, "Kruskal_errors", kruskal_errors)
+# 
+# openxlsx::saveWorkbook(wb, "cluster4_gene_stats_robust.xlsx", overwrite = TRUE)
+```
+
+
+#cluster4
+```{r}
+obj_c4 <- subset(epithelial4, idents = "4")
+
+meta_c4 <- obj_c4@meta.data
+counts_c4 <- GetAssayData(obj_c4, assay = "RNA", layer = "counts")
+
+samps_c4 <- sort(unique(meta_c4$sample_name))
+
+coldata_c4 <- data.frame(
+  sample = samps_c4,
+  condition = ifelse(samps_c4 %in% c("A","B"), "recurrence", "healthy")
+)
+rownames(coldata_c4) <- coldata_c4$sample
+group_c4 <- factor(coldata_c4$condition)
+
+pb_c4 <- sapply(samps_c4, function(ss) {
+  cells_c4 <- rownames(meta_c4)[meta_c4$sample_name == ss]
+  Matrix::rowSums(counts_c4[, cells_c4, drop = FALSE])
+})
+pb_c4 <- as.matrix(pb_c4)
+mode(pb_c4) <- "integer"
+
+y_c4 <- edgeR::DGEList(counts = pb_c4, group = group_c4)
+keep_c4 <- edgeR::filterByExpr(y_c4, group = group_c4)
+y_c4 <- y_c4[keep_c4, , keep.lib.sizes = FALSE]
+y_c4 <- edgeR::calcNormFactors(y_c4)
+
+design_c4 <- model.matrix(~ group_c4)
+y_c4 <- edgeR::estimateDisp(y_c4, design_c4)
+fit_c4 <- edgeR::glmQLFit(y_c4, design_c4)
+qlf_c4 <- edgeR::glmQLFTest(fit_c4, coef = "group_c4recurrence")
+
+tt_c4 <- edgeR::topTags(qlf_c4, n = Inf)
+res_c4 <- as.data.frame(tt_c4)
+resord_c4 <- res_c4[order(res_c4$FDR), ]
+
+ranks_c4 <- resord_c4$logFC
+names(ranks_c4) <- rownames(resord_c4)
+ranks_c4 <- sort(ranks_c4, decreasing = TRUE)
+
+msig_c4 <- msigdbr::msigdbr(species = "Homo sapiens", category = "H")
+hall_c4 <- split(msig_c4$gene_symbol, msig_c4$gs_name)
+
+fgsea_c4 <- fgsea::fgsea(pathways = hall_c4, stats = ranks_c4, minSize = 10, maxSize = 500)
+fgsea_c4 <- fgsea_c4[order(fgsea_c4$padj), ]
+
+plot_c4 <- fgsea_c4 %>%
+  dplyr::as_tibble() %>%
+  dplyr::filter(padj < 0.05) %>%
+  dplyr::slice_head(n = 50) %>%
+  dplyr::mutate(
+    pathway = gsub("^HALLMARK_", "", pathway),
+    pathway = factor(pathway, levels = rev(pathway)),
+    dir = ifelse(NES > 0, "UP", "DOWN")
+  )
+
+fgsea_4 <- ggplot2::ggplot(plot_c4, ggplot2::aes(x = pathway, y = NES, fill = dir)) +
+  ggplot2::geom_col() +
+  ggplot2::coord_flip() +
+  ggplot2::scale_fill_manual(values = c("UP" = "#B2182B", "DOWN" = "#2166AC")) +
+  ggplot2::labs(x = "", y = "NES", title = "Hallmark pathway enrichment (fgsea) cluster 4") +
+  ggplot2::theme_minimal(base_size = 13)
+```
+
+
+```{r}
+Idents(epithelial4) <- epithelial4$Epithelial_subcluster
+
+epi_234 <- subset(epithelial4, idents = c("2", "3", "4"))
+
+meta_234 <- epi_234@meta.data
+counts_234 <- GetAssayData(epi_234, assay = "RNA", layer = "counts")
+
+clusters <- c("2", "3", "4")
+samples <- sort(unique(as.character(meta_234$sample_name)))
+
+combos <- expand.grid(
+  cluster = clusters,
+  sample = samples,
+  stringsAsFactors = FALSE
+)
+
+pb_234 <- sapply(seq_len(nrow(combos)), function(i) {
+  cl <- combos$cluster[i]
+  sm <- combos$sample[i]
+
+  cells_use <- rownames(meta_234)[
+    meta_234$Epithelial_subcluster == cl &
+    meta_234$sample_name == sm
+  ]
+
+  if (length(cells_use) == 0) {
+    rep(0, nrow(counts_234))
+  } else {
+    Matrix::rowSums(counts_234[, cells_use, drop = FALSE])
+  }
+})
+
+pb_234 <- as.matrix(pb_234)
+rownames(pb_234) <- rownames(counts_234)
+colnames(pb_234) <- paste0("Cluster_", combos$cluster, "_", combos$sample)
+mode(pb_234) <- "integer"
+
+dim(pb_234)
+colnames(pb_234)
+
+coldata_234 <- data.frame(
+  sample_cluster = colnames(pb_234),
+  cluster = combos$cluster,
+  sample = combos$sample,
+  condition = ifelse(combos$sample %in% c("A", "B"), "recurrence", "healthy"),
+  row.names = colnames(pb_234),
+  stringsAsFactors = FALSE
+)
+
+coldata_234
+
+# edgeR normalization
+y_234 <- DGEList(counts = pb_234)
+keep_234 <- filterByExpr(y_234)
+y_234 <- y_234[keep_234, , keep.lib.sizes = FALSE]
+y_234 <- calcNormFactors(y_234)
+
+logCPM_234 <- edgeR::cpm(y_234, log = TRUE, prior.count = 1)
+
+dim(logCPM_234)
+
+# Hallmark gene sets
+m_hallmark <- msigdbr(species = "Homo sapiens", category = "H")
+
+hallmark_list <- m_hallmark |>
+  split(m_hallmark$gs_name) |>
+  lapply(function(df) unique(df$gene_symbol))
+
+length(hallmark_list)
+
+gsva_par <- gsvaParam(
+  exprData = as.matrix(logCPM_234),
+  geneSets = hallmark_list,
+  kcdf = "Gaussian",
+  minSize = 10
+)
+
+gsva_res_234 <- gsva(gsva_par, verbose = TRUE)
+
+rownames(gsva_res_234) <- gsub("^HALLMARK_", "", rownames(gsva_res_234))
+
+# pathway to show
+keep_patterns <- c(
+  "INTERFERON_ALPHA_RESPONSE",
+  "INTERFERON_GAMMA_RESPONSE",
+  "G2M_CHECKPOINT",
+  "ANDROGEN_RESPONSE",
+  "MYC_TARGETS_V1",
+  "MTORC1_SIGNALING",
+  "CHOLESTEROL_HOMEOSTASIS",
+  "E2F_TARGETS",
+  "MITOTIC_SPINDLE",
+  "EPITHELIAL_MESENCHYMAL_TRANSITION"
+)
+
+gsva_sub_234 <- gsva_res_234[rownames(gsva_res_234) %in% keep_patterns, , drop = FALSE]
+ord <- c(
+  "INTERFERON_ALPHA_RESPONSE",
+  "INTERFERON_GAMMA_RESPONSE",
+  "G2M_CHECKPOINT",
+  "ANDROGEN_RESPONSE",
+  "MYC_TARGETS_V1",
+  "MTORC1_SIGNALING",
+  "CHOLESTEROL_HOMEOSTASIS",
+  "E2F_TARGETS",
+  "MITOTIC_SPINDLE",
+  "EPITHELIAL_MESENCHYMAL_TRANSITION"
+)
+
+ord2 <- ord[ord %in% rownames(gsva_sub_234)]
+gsva_sub_234 <- gsva_sub_234[ord2, , drop = FALSE]
+
+gsva_df <- as.data.frame(gsva_sub_234) |>
+  tibble::rownames_to_column("pathway") |>
+  tidyr::pivot_longer(
+    cols = -pathway,
+    names_to = "sample_cluster",
+    values_to = "GSVA"
+  ) |>
+  dplyr::left_join(
+    coldata_234,
+    by = "sample_cluster"
+  )
+
+table(gsva_df$condition)
+unique(gsva_df$condition)
+
+gsva_diff_df <- gsva_df |>
+  dplyr::group_by(pathway, cluster, condition) |>
+  dplyr::summarise(mean_gsva = mean(GSVA), .groups = "drop") |>
+  tidyr::pivot_wider(
+    id_cols = c(pathway, cluster),
+    names_from = condition,
+    values_from = mean_gsva
+  ) |>
+  dplyr::mutate(diff_gsva = recurrence - healthy) |>
+  dplyr::select(pathway, cluster, diff_gsva)
+
+
+gsva_diff_df
+
+gsva_diff_mat <- gsva_diff_df |>
+  pivot_wider(names_from = cluster, values_from = diff_gsva)
+
+gsva_diff_mat <- as.data.frame(gsva_diff_mat)
+rownames(gsva_diff_mat) <- gsva_diff_mat$pathway
+gsva_diff_mat$pathway <- NULL
+colnames(gsva_diff_mat) <- paste0("Cluster_", colnames(gsva_diff_mat))
+gsva_diff_mat <- as.matrix(gsva_diff_mat)
+
+ord2 <- ord[ord %in% rownames(gsva_diff_mat)]
+gsva_diff_mat <- gsva_diff_mat[ord2, , drop = FALSE]
+
+gsva_diff_mat
+
+df_bar <- as.data.frame(gsva_diff_mat) |>
+  rownames_to_column("pathway") |>
+  pivot_longer(-pathway, names_to = "cluster", values_to = "GSVA_diff") |>
+  mutate(
+    direction = ifelse(GSVA_diff > 0, "UP", "DOWN"),
+    pathway = factor(pathway, levels = rev(ord))
+  )
+
+ggplot(df_bar, aes(x = pathway, y = GSVA_diff, fill = direction)) +
+  geom_col() +
+  coord_flip() +
+  facet_wrap(~ cluster, nrow = 1) +
+  scale_fill_manual(values = c("UP" = "#B2182B", "DOWN" = "#2166AC")) +
+  labs(
+    x = "",
+    y = "GSVA difference (recurrence - healthy)",
+    title = "Hallmark pathway difference based on GSVA"
+  ) +
+  theme_bw(base_size = 12)
+```
+
+#heatmap average espression top_genes_edgeR_80 in cluster
+```{r}
+epithelial4$Epithelial_subcluster
+
+cluster_col <- "Epithelial_subcluster"
+Idents(epithelial4) <- cluster_col
+
+top80_up_genes #52
+top80_down_genes #28
+
+avg <- AverageExpression(
+  epithelial4,
+  features = top80_up_genes,
+  assays = "RNA",
+  slot = "data",
+  group.by = cluster_col
+)$RNA
+
+avg_scaled <- t(scale(t(avg)))
+
+ann_cluster <- data.frame(cluster = colnames(avg_scaled))
+rownames(ann_cluster) <- colnames(avg_scaled)
+
+pheatmap(
+  avg_scaled,
+  show_rownames = T,
+  fontsize_row = 6,
+  clustering_distance_rows = "euclidean",
+  clustering_distance_cols = "euclidean",
+  clustering_method = "complete",
+  main = "Down edgeR genes Epithelial — average expression per cluster")
+
+
+
+avg <- AverageExpression(
+  epithelial4,
+  features = top80_down_genes,
+  assays = "RNA",
+  slot = "data",
+  group.by = cluster_col
+)$RNA
+
+avg_scaled <- t(scale(t(avg)))
+
+ann_cluster <- data.frame(cluster = colnames(avg_scaled))
+rownames(ann_cluster) <- colnames(avg_scaled)
+
+pheatmap(
+  avg_scaled,
+  show_rownames = T,
+  fontsize_row = 6,
+  clustering_distance_rows = "euclidean",
+  clustering_distance_cols = "euclidean",
+  clustering_method = "complete",
+  main = "Up edgeR genes Epithelial — average expression per cluster")
+
+```
+
+#signature
+```{r}
+IRPS_signature <- c(
+  "RIGI","HELZ2","HERC6","IFI44L","IFIH1","IFIT1","IRF9","ISG15","OASL","PROCR","RSAD2","STAT1","APOL6","B2M","CCL5","CD47","CSF1","DDX60","IFI27","IFI35","IFI44","IFIT3","IRF1","IRF7","JAK2","LGALS3BP","MX1","NUP93","OAS2","PARP12","PARP9","SAMD9","SECTM1","SP110","XAF1", "FCGR1A")
+
+
+
+sig_list <- list(
+  IRPS = IRPS_signature
+)
+
+sig_list <- lapply(sig_list, function(g) intersect(g, rownames(epithelial4)))
+sapply(sig_list, length)
+
+# Module scores (Seurat)
+epithelial4_cells_annot <- AddModuleScore(
+  object   = epithelial4,
+  features = sig_list,
+  name     = names(sig_list)  
+)
+
+md <- epithelial4_cells_annot@meta.data
+
+irps_col <- grep("^IRPS\\d+$", colnames(md), value = TRUE)[1]
+
+
+colnames(md)[colnames(md) == irps_col] <- "IRPS"
+
+
+epithelial4_cells_annot@meta.data <- md
+
+grep("^IRPS$", colnames(epithelial4_cells_annot@meta.data), value = TRUE)
+head(epithelial4_cells_annot@meta.data[, c("IRPS")])
+
+VlnPlot(
+  epithelial4_cells_annot,
+  features = c("IRPS"),
+  pt.size = 0)
+
+#img like paper
+library(Seurat)
+library(ggplot2)
+library(ggtext)
+
+## Colors
+cols <- c(
+  "0" = "#B3B300",  
+  "1" = "#F8766D",  
+  "2" = "#00BF7D",
+  "3" = "#00B0F6",
+  "4" = "#E76BF3"
+)
+
+p <- VlnPlot(
+  epithelial4_cells_annot,
+  features = "IRPS",
+  pt.size = 0,
+  cols = cols
+)
+
+## Etichette colorate dell'asse x
+labs_x <- c(
+  "<span style='color:#B3B300'>g0</span>",
+  "<span style='color:#F8766D'>g1</span>",
+  "<span style='color:#00BF7D'>g2</span>",
+  "<span style='color:#00B0F6'>g3</span>",
+  "<span style='color:#E76BF3'>g4</span>"
+)
+
+p +
+  labs(
+    x = NULL,
+    y = "Single-cell signature IRPS score"
+  ) +
+  scale_x_discrete(labels = labs_x) +
+  theme_classic() +
+  theme(
+    axis.text.x = ggtext::element_markdown(size = 14, face = "bold"),
+    axis.title.y = element_text(size = 16, face = "bold"),
+    plot.title = element_text(hjust = 0.5, face = "bold", size = 20)
+  )
+```
+
+
+#signature IRPS in clusters 2, 3, 4 
+```{r}
+cluster2 <- subset(epithelial4, idents = "2")
+cluster2
+
+IRPS_use <- intersect(IRPS_signature, rownames(cluster2))
+
+
+meta <- cluster2@meta.data
+counts <- GetAssayData(cluster2, assay = "RNA", layer = "counts")
+
+table(meta$sample_name)
+
+samples <- sort(unique(meta$sample_name))
+
+coldata <- data.frame(
+  sample = samples,
+  condition = ifelse(samples %in% c("A", "B"), "recurrence","healthy")
+)
+rownames(coldata) <- coldata$sample
+coldata
+
+group <- factor(coldata$condition)
+group
+pb_counts <- sapply(samples, function(s) {
+  cells_s <- rownames(meta)[meta$sample_name == s]
+  Matrix::rowSums(counts[, cells_s, drop = FALSE])
+})
+
+pb_counts <- as.matrix(pb_counts)
+mode(pb_counts) <- "integer"  
+
+dim(pb_counts)  # 18129 x 4 
+colnames(pb_counts)
+
+y <- DGEList(counts = pb_counts, group = group)
+keep <- filterByExpr(y, group = group)
+y <- y[keep, , keep.lib.sizes = FALSE]
+
+y <- calcNormFactors(y)
+
+dim(y)
+
+design <- model.matrix(~ group)
+design
+
+y <- estimateDisp(y, design)
+logcpm <- edgeR::cpm(y, log = TRUE, prior.count = 2)
+
+expr <- as.matrix(logcpm)
+
+IRPS_genes <- intersect(IRPS_signature, rownames(expr))
+
+
+cat("IRPS genes present:", length(IRPS_genes), "\n")
+
+
+
+scores <- rbind(
+  IRPS = colMeans(expr[IRPS_genes, , drop = FALSE], na.rm = TRUE))
+
+
+
+df_sig <- data.frame(
+  sample = colnames(expr),
+  condition = ifelse(colnames(expr) %in% c("A","B"), "recurrence", "healthy"),
+  IRPS = as.numeric(scores["IRPS", ]))
+)
+
+df_sig$condition <- factor(df_sig$condition, levels = c("healthy","recurrence"))
+df_sig
+
+wilcox.test(IRPS ~ condition, data = df_sig)
+wilcox.test(NeoPAlAna ~ condition, data = df_sig)
+
+df_long <- pivot_longer(df_sig, cols = c(IRPS),
+                        names_to = "signature", values_to = "score")
+
+p <- ggplot(df_long, aes(x = condition, y = score, fill = condition)) +
+  geom_boxplot(outlier.shape = NA, alpha = 0.6) +
+  geom_jitter(width = 0.12, size = 3) +
+  facet_wrap(~ signature, scales = "free_y") +
+  theme_classic(base_size = 14) +   scale_fill_manual(values = c("healthy" = "darkseagreen3", "recurrence" = "salmon2")) +
+  theme(legend.position = "none") +
+  labs(x = "", y = "Signature score (mean logCPM)", title = "Cluster 2", )
+
+print(p)
+```
+
+# singlecell signature IRPS in cluster 2-3-4
+```{r}
+expr <- GetAssayData(epithelial4, layer = "data")
+
+sample_id <- epithelial4$sample_name
+
+condition <- ifelse(sample_id %in% c("A", "B"), "recurrence", "healthy")
+condition <- factor(condition, levels = c("healthy", "recurrence"))
+
+
+IRPS_genes <- intersect(IRPS_signature, rownames(expr))
+
+
+cat("IRPS genes present:", length(IRPS_genes), "\n")
+
+
+score_cells <- function(mat, genes) {
+  if (length(genes) < 3) {
+    stop("Too few genes detected for the signature. Check gene naming.")
+  }
+  colMeans(mat[genes, , drop = FALSE], na.rm = TRUE)
+}
+
+irps_score <- score_cells(expr, IRPS_genes)
+
+df_cells <- data.frame(
+  cell = colnames(epithelial4),
+  sample = sample_id,
+  condition = condition,
+  IRPS = as.numeric(irps_score)
+)
+
+df_long_cells <- df_cells %>%
+  pivot_longer(
+    cols = c(IRPS),
+    names_to = "signature",
+    values_to = "score"
+  )
+
+head(df_long_cells)
+
+p_sample <- ggplot(df_long_cells, aes(x = sample, y = score, fill = sample)) +
+  geom_violin(trim = FALSE, scale = "width", alpha = 0.8) +
+  facet_wrap(~ signature, scales = "free_y") +
+  scale_fill_manual(values = c(
+    "A" = "red",
+    "B" = "blue",
+    "C" = "deeppink",
+    "D" = "orange"
+  )) +
+  theme_classic(base_size = 14) +   # sfondo bianco
+  labs(
+    title = "Violin signature IRPS cluster 2",
+    x = "Sample total epithelial",
+    y = "Single-cell signature score"
+  )
+
+p_sample
+```
+
+# signature IFN_ALPHA_RESPONSE_UP IFN_GAMMA_RESPONSE_UP
+```{r}
+IFN_ALPHA_RESPONSE_UP <- c(
+  "PLSCR1","STAT1","CD164","BST2","IFI44","HLA-A","TRIM14","ATP6V0B","PMAIP1",
+  "B2M","IFI30","C1S","IFITM1","XRCC6","PSME1","PPP3CA","SP110","RHOC","OASL",
+  "ISG15","HLA-E","CYCS","GMPR","IFIT1","MX2","MX1","GBP1","TRIM21","IFI16",
+  "PML","OAS2","IRF9","COL16A1","SSBP1","LIPA","ZFP36L2","TRIM26","ADAR",
+  "SRP9","IFI6","NMI","SEM1","VEGFC","SMAD4","CSRP3","IFIT3","DDX17","TEAD4",
+  "IFI35","BBC3","SDCBP","PLOD2","PDXK","OAS1","IL6","IRF1","IRF2","TAP1",
+  "HLA-C","BTG1","POLR2B","PSMB9","PSMB10","RBBP4","SRSF2","TRIM22","FAS",
+  "MAP3K10","EIF2B1","CASP8","PSMB8","EPS15","BAG1","SKP1")
+length(IFN_ALPHA_RESPONSE_UP)
+
+IFN_GAMMA_RESPONSE_UP <- c(
+  "PLSCR1","HADHB","BST2","HLA-A","ATP6V0B","PMAIP1","B2M","PARP1","IFI30",
+  "C1S","IFITM1","XRCC6","PSME1","PPP3CA","SP110","RHOC","ISG15","IFIT2",
+  "HLA-E","CYCS","ICAM1","GBP1","TRIM21","IFI16","PML","CEBPD","ELK4","IRF9",
+  "COL16A1","SSBP1","STAT1","ZFP36L2","TRIM26","ADAR","VAT1","SRP9","IL15RA",
+  "NMI","SEM1","VEGFC","CSRP3","IFIT3","TEAD4","PRAME","IFI35","BBC3","SDCBP",
+  "PLOD2","IL6","IRF1","FOSL1","TAP1","HLA-C","BTG1","PSMB9","PSMB10","RBBP4",
+  "SRSF2","FAS","BAK1","SF3A1","PPP5C","MAP3K10","EIF2B1","HADH","CASP8",
+  "PSMB8","EPS15","BAG1","SKP1","NAP1L1")
+length(IFN_GAMMA_RESPONSE_UP)
+
+
+sig_list <- list(
+  ALPHA_UP = IFN_ALPHA_RESPONSE_UP,
+  GAMMA_UP = IFN_GAMMA_RESPONSE_UP)
+
+sig_list <- lapply(sig_list, function(g) intersect(g, rownames(epithelial4)))
+sapply(sig_list, length)
+
+# Module scores (Seurat)
+epithelial4_cells_annot <- AddModuleScore(
+  object   = epithelial4,
+  features = sig_list,
+  name     = names(sig_list))
+
+md <- epithelial4_cells_annot@meta.data
+
+alpha_col <- grep("^ALPHA_UP\\d+$", colnames(md), value = TRUE)[1]
+gamma_col  <- grep("^GAMMA_UP\\d+$", colnames(md), value = TRUE)[1]
+
+colnames(md)[colnames(md) == alpha_col] <- "ALPHA_UP"
+colnames(md)[colnames(md) == gamma_col]  <- "GAMMA_UP"
+
+epithelial4_cells_annot@meta.data <- md
+
+grep("^ALPHA_UP$|^GAMMA_UP$", colnames(epithelial4_cells_annot@meta.data), value = TRUE)
+head(epithelial4_cells_annot@meta.data[, c("ALPHA_UP","GAMMA_UP")])
+
+VlnPlot(
+  epithelial4_cells_annot,
+  features = c("ALPHA_UP","GAMMA_UP"),
+  pt.size = 0)
+```
+
+#signature IFN_ALPHA_RESPONSE_UP IFN_GAMMA_RESPONSE_UP in clusters 2, 3, 4 
+```{r}
+cluster_id <- "4"
+cluster_obj <- subset(epithelial4, idents = cluster_id)
+
+meta <- cluster_obj@meta.data
+counts <- GetAssayData(cluster_obj, assay = "RNA", layer = "counts")
+
+samples <- sort(unique(meta$sample_name))
+
+coldata <- data.frame(
+  sample = samples,
+  condition = ifelse(samples %in% c("A", "B"), "recurrence", "healthy"),
+  stringsAsFactors = FALSE
+)
+rownames(coldata) <- coldata$sample
+coldata$condition <- factor(coldata$condition, levels = c("healthy", "recurrence"))
+
+table(meta$sample_name)
+coldata
+
+ALPHA_genes <- intersect(IFN_ALPHA_RESPONSE_UP, rownames(counts))
+GAMMA_genes <- intersect(IFN_GAMMA_RESPONSE_UP, rownames(counts))
+
+cat("ALPHA genes present:", length(ALPHA_genes), "\n")
+cat("GAMMA genes present:", length(GAMMA_genes), "\n")
+
+score_mean <- function(mat, genes) {
+  genes <- intersect(genes, rownames(mat))
+  if (length(genes) < 3) stop("Too few genes present for the signature.")
+  colMeans(mat[genes, , drop = FALSE], na.rm = TRUE)
+}
+
+pb_counts <- sapply(samples, function(s) {
+  cells_s <- rownames(meta)[meta$sample_name == s]
+  Matrix::rowSums(counts[, cells_s, drop = FALSE])
+})
+
+pb_counts <- as.matrix(pb_counts)
+mode(pb_counts) <- "integer"
+
+group <- coldata[colnames(pb_counts), "condition"]
+
+y <- DGEList(counts = pb_counts, group = group)
+keep <- filterByExpr(y, group = group)
+y <- y[keep, , keep.lib.sizes = FALSE]
+y <- calcNormFactors(y)
+
+design <- model.matrix(~ group)
+y <- estimateDisp(y, design)
+
+logcpm <- edgeR::cpm(y, log = TRUE, prior.count = 2)
+expr_pb <- as.matrix(logcpm)
+
+ALPHA_genes_pb <- intersect(ALPHA_genes, rownames(expr_pb))
+GAMMA_genes_pb <- intersect(GAMMA_genes, rownames(expr_pb))
+
+scores_pb <- rbind(
+  ALPHA = score_mean(expr_pb, ALPHA_genes_pb),
+  GAMMA = score_mean(expr_pb, GAMMA_genes_pb)
+)
+
+df_sig <- data.frame(
+  sample = colnames(expr_pb),
+  condition = factor(ifelse(colnames(expr_pb) %in% c("A", "B"), "recurrence", "healthy"),
+                     levels = c("healthy", "recurrence")),
+  ALPHA = as.numeric(scores_pb["ALPHA", ]),
+  GAMMA = as.numeric(scores_pb["GAMMA", ]),
+  stringsAsFactors = FALSE
+)
+
+print(df_sig)
+
+# test pseudobulk
+test_alpha_pb <- wilcox.test(ALPHA ~ condition, data = df_sig)
+test_gamma_pb <- wilcox.test(GAMMA ~ condition, data = df_sig)
+
+print(test_alpha_pb)
+print(test_gamma_pb)
+
+df_long_pb <- df_sig %>%
+  pivot_longer(
+    cols = c(ALPHA, GAMMA),
+    names_to = "signature",
+    values_to = "score"
+  )
+
+p_pb <- ggplot(df_long_pb, aes(x = condition, y = score, fill = condition)) +
+  geom_boxplot(outlier.shape = NA, alpha = 0.6) +
+  geom_jitter(width = 0.12, size = 3) +
+  facet_wrap(~ signature, scales = "free_y") +
+  scale_fill_manual(values = c("healthy" = "darkseagreen3", "recurrence" = "salmon2")) +
+  theme_classic(base_size = 14) +
+  theme(legend.position = "none") +
+  labs(
+    x = "",
+    y = "Signature score (mean logCPM)",
+    title = paste("Cluster", cluster_id)
+  )
+
+print(p_pb)
+
+# Single-cell signature scores
+expr_sc <- GetAssayData(cluster_obj, assay = "RNA", layer = "data")
+
+ALPHA_genes_sc <- intersect(ALPHA_genes, rownames(expr_sc))
+GAMMA_genes_sc <- intersect(GAMMA_genes, rownames(expr_sc))
+
+alpha_sc <- score_mean(expr_sc, ALPHA_genes_sc)
+gamma_sc <- score_mean(expr_sc, GAMMA_genes_sc)
+
+df_cells <- data.frame(
+  cell = colnames(cluster_obj),
+  sample = cluster_obj$sample_name,
+  condition = factor(
+    ifelse(cluster_obj$sample_name %in% c("A", "B"), "recurrence", "healthy"),
+    levels = c("healthy", "recurrence")
+  ),
+  ALPHA = as.numeric(alpha_sc),
+  GAMMA = as.numeric(gamma_sc),
+  stringsAsFactors = FALSE
+)
+
+df_long_cells <- df_cells %>%
+  pivot_longer(
+    cols = c(ALPHA, GAMMA),
+    names_to = "signature",
+    values_to = "score"
+  )
+
+df_long_cells$sample <- factor(df_long_cells$sample, levels = c("A", "B", "C", "D"))
+
+# statistic single-cell
+stat_test <- compare_means(
+  score ~ condition,
+  data = df_long_cells,
+  group.by = "signature",
+  method = "wilcox.test"
+)
+
+stat_y <- df_long_cells %>%
+  group_by(signature) %>%
+  summarise(y.position = max(score, na.rm = TRUE) * 1.05, .groups = "drop")
+
+stat_test <- left_join(stat_test, stat_y, by = "signature")
+stat_test$label <- paste0("Healthy vs recurrence\np = ", signif(stat_test$p, 3))
+
+print(stat_test)
+
+write.xlsx(stat_test, file = "stat_Signature_ALPHA_GAMMA_cluster4.xlsx")
+
+p_sample <- ggplot(df_long_cells, aes(x = sample, y = score, fill = sample)) +
+  geom_violin(trim = FALSE, scale = "width", alpha = 0.8) +
+  facet_wrap(~ signature, scales = "free_y") +
+  scale_fill_manual(values = c(
+    "A" = "red",
+    "B" = "blue",
+    "C" = "deeppink",
+    "D" = "orange"
+  )) +
+  coord_cartesian(clip = "off") +
+  theme_classic(base_size = 14) +
+  theme(
+    plot.margin = margin(t = 25, r = 10, b = 10, l = 10)
+  ) +
+  labs(
+    title = paste("Violin signature ALPHA-GAMMA cluster", cluster_id),
+    x = "Sample",
+    y = "Single-cell signature score")
+
+print(p_sample)
+
+```
+
+
+# Color by sample but test healthy vs recurrence
+```{r}
+df_long_cells$sample <- factor(df_long_cells$sample, levels = c("A", "B", "C", "D"))
+df_long_cells$condition <- factor(df_long_cells$condition, levels = c("healthy", "recurrence"))
+
+# statistic healthy vs recurrence for each signature
+stat_test <- compare_means(
+  score ~ condition,
+  data = df_long_cells,
+  group.by = "signature",
+  method = "wilcox.test"
+)
+
+p_sample <- ggplot(df_long_cells, aes(x = sample, y = score, fill = sample)) +
+  geom_violin(trim = FALSE, scale = "width", alpha = 0.8) +
+  facet_wrap(~ signature, scales = "free_y") +
+  scale_fill_manual(values = c(
+    "A" = "red",
+    "B" = "blue",
+    "C" = "deeppink",
+    "D" = "orange"
+  ))+
+  labs(x = "Sample total epithelial", y = "Single-cell signature score")
+
+p_sample
+```
+
+
+# signature 
+##scTAM-resistance-C3 
+##scTAM-resistance-C12
+##scTAM-resistance-C19
+```{r}
+C3 <-c("ACTB","TACSTD2","STC1","KRT19","CD24","DYNLL1","KRT81","MYL6","KRT8","WFDC2",
+"HSPB1","C15orf48","CPB1","VIM","CD59","CFL1","ATP5MC3","CCL2","CARHSP1","S100A9",
+"PFN1","GLUL","HSPA8","ITGA2","TPM4","JPT1","CST5","POLR2L","TFF3","FXYD3",
+"SLC40A1","HSP90AA1","CCND1","TM4SF1","AKR1C1","TFF1","S100A11","MARCKSL1","ACTG1","EPPK1",
+"KRT7","IFITM2","LDHA","ATP6V0E1","SUB1","LY6E","GATA3","MRPL20","KRT23","NDUFV2",
+"S100A13","IFITM3","PLAT","KRT15","NDUFB3","TXNDC17","HSPE1","TPM1","RAB11FIP1","TXN",
+"PRDX1","TPI1","NDUFC2","GTF2A2","SH3BGRL3","POMP","CEACAM6","CEACAM5","CD9","COX6C",
+"RPS26","IL24","C1orf56","HSBP1","MARCKS","ARPC3","ANXA11","MAP1B","PSMB3","ATP5MD",
+"MDK","TSPO","NEDD8","BASP1","FLNA","CSTB","TMSB4X","HIF1A","S100A10","IFI6",
+"ADIRF","PKM","VAMP8","TUBA1A","HIGD1A","NDUFS5","RAN","MYL12A","CLU","MIF",
+"DBI","NDUFA4","ATP5F1E","ATOX1","CTSL","PKIB","ATP1B1","CRIP1","NHP2","MYL12B",
+"SRSF2","KRT18","DYNLT1","SNRPD3","USP53","ATP5MF","TCIM","TIMM8B","EGR1","RUNX1",
+"PHLDA1","CDC42SE1","TPM3","MUC1","MACC1","PLAUR","COX6B1","CALML5","GSTP1","EGLN3",
+"KTN1","SLC16A6","CALM1","SKP1","CXCL14","SECTM1","HNRNPM","EIF5A","SSBP1","NPY1R",
+"SNRPE","RHOC","THBS1","IL20","SNRPD1","MGST3","APRT","SNRPF","FXYD5","SRSF3",
+"NME1","AP2S1","CD47","RPL26L1","CENPX","SELENOW","ACTN1","TUBB4B","CAP1","TGM2",
+"TMSB10","SLC9A3R1","NME4","H3F3A","ATP5MPL","CYB5A","SRI","TMC5","NDUFS6","RARRES3",
+"PDLIM5","MINOS1","COX5A","MYH9","GNG5","PARK7","ADAM9","RBX1","CYP1B1","TGFB2",
+"NDUFA2","ATP5MC1","WDR1","UQCRQ","SRP14","PLAU","SNCG","ARPC2","PPP3CA","CLDN4",
+"SFPQ","PPA1","SEM1","NDUFAF8","EFNA5","PLSCR1","ID1","SMIM22","IRF2BPL","BTG3",
+"NOP10","CTNNB1","EZR","NDUFB1","NDUFA12","ATP5PF","NDUFB6","COX7A2","TSPAN3","TMA7",
+"C1QBP","SLFN5","MRPL41","UBL5","CAPZB","SYNGR2","UQCR11","DTNA","PSMB1","RASSF3",
+"ELOB","XBP1","SRSF7","SUMO2","LDHB","S100A2","TMEM14A","PPIA","SOCS3","LINC00467",
+"HMGB1","PCSK1N","TIMP1","MESP1","SPATS2L","SRSF6","ALDH1A3","TSPAN15","PLOD2","CCT2",
+"COX7B","SET","ANXA3","CYR61","HSPB8","RHOBTB3","FNIP2","YWHAB","ARHGDIB","SERPINB1",
+"SAP18","ALYREF","CHCHD1","MYOF","NDUFB2","IGFBP4","VOPP1","UQCR10","ATP5PD","ATP5F1D",
+"MGST2","SH3BGRL","PSMA7","PBX1","PFN2","COX4I1","GAPDH","LYSMD2","YWHAE","NDUFB10",
+"SLC39A4","LGALS3BP","ATP2B4","ATP5MG","OCIAD2","AMFR","MRPL36","PEX11A","NDUFB4","PGK1",
+"NDUFAB1","SPINK1","CLTB","ENO1","TRAPPC1","MAP9","CDC42","CARD19","SLC16A3","LRRC75A",
+"COX7A1","S100A16","PSMB2","STOM","C19orf33","ZC3H4","HEBP2","C4orf48","AFMID","MX1")
+length(C3)
+
+C12 <- c("KRT19","ACTB","DYNLL1","TACSTD2","CD24","CITED4","KRT8","MYL6","ATP5MC3","JPT1",
+"WFDC2","PRDX1","CARHSP1","FXYD3","POLR2L","MARCKSL1","LDHA","CD59","HSPB1","GLUL",
+"IFITM3","NDUFV2","TMSB4X","CFL1","HSPE1","NDUFA4","S100A13","SUB1","S100A11","HSPA8",
+"COX6C","IFITM2","HSP90AA1","ATP6V0E1","TM4SF1","MRPL20","KRT18","MUC1","GTF2A2","TXN",
+"PFN1","GATA3","TXNDC17","NDUFS5","CCND1","KRT7","CSTB","NDUFC2","ACTG1","VAMP8",
+"CYB5A","POMP","HSBP1","EVA1B","CD9","APRT","ADIRF","NDUFB3","TSPO","CD47",
+"CENPX","PSMB3","SLC40A1","AP2S1","HIGD1A","XBP1","COX6B1","ID1","PKM","ATP5F1E",
+"ATP5MC1","NEDD8","NME1","RPS26","SKP1","ATOX1","S100A10","TPI1","TCIM","NME4",
+"LY6E","ARPC3","PARK7","PSMB1","B2M","TFF3","NDUFB10","TIMP1","ZFP36L2","GAPDH",
+"SH3BGRL3","SELENOW","DIO2","ID3","TIMM8B","EMP2","DBI","ATP5F1D","TPM1","H3F3A",
+"NDUFS6","PYCARD","SNRPD3","BST2","IL24","ATP5PF","MINOS1","DYNLT1","NDUFB4","TMC5",
+"PRDX2","SNRPF","MGST3","SUMO2","MRPL41","KTN1","SRI","TPM4","SMIM22","PPIA",
+"MIF","ATP5MF","UQCRQ","COX5A","ATP5MG","NDUFAF8","NDUFAB1","SRSF2","MZT2B","FXYD5",
+"ATP5MPL","AURKAIP1","RAN","RBX1","ATP1B1","CYP1B1","TUBA1A","SSBP1","SRP14","GSTO1",
+"S100A6","TSPAN15","NDUFB7","NDUFB6","PSMB8","TRPS1","COX7A2","TMA7","CD63","SRSF7",
+"PSMB2","CALM1","ATP5IF1","GNG5","NDUFA12","MRPL36","SNRPE","FKBP4","PSMB7","ATP5F1C",
+"H2AFJ","PSMA7","RPL26L1","SRSF3","NDUFB1","ELOB","REEP5","ATP5MD","UQCR10","PSMB5",
+"TPM3","TUBB4B","EBPL","TUBB","CKB","CLDN3","BRK1","SLIRP","CLTB","C19orf53",
+"NOP10","UQCRH","COX5B","C1orf21","NDUFA2","LSM5","NDUFB2","RNF213","LGALS3","UBE2L3",
+"DCTPP1","RARRES1","LSM2","S100A16","ANXA11","STC1","SNRPD1","RHOC","MRPL51","CAPZB",
+"SNRNP25","RANBP1","CHCHD1","PDCD6","MYL12B","UBL5","ANXA1","COPS9","ANAPC11","COA4",
+"GSTM3","UQCR11","PSMA4","ITGA2","PPA1","COX6A1","BATF","LGALS1","GSTP1","PSMA2",
+"PAFAH1B3","MRPS21","ATP5PD","PSME2","MRPS34","TALDO1","PTMS","OCIAD2","CHCHD10","NHP2",
+"HEBP2","TMBIM4","SYNGR2","CCT3","LAMTOR5","MRPL57","TMEM14B","CCT6A","SEM1","NDUFB8",
+"PHB","PDCD5","TMSB10","AQP3","SAP18","NDUFA3","RAB13","PFDN5","TMEM50A","COX7B",
+"CCT2","CARD19","COX7C","MRPL12","EID1","SPCS1","CIB1","PGK1","SQOR","PPP1R14B",
+"ARPC2","ANXA3","MRPL14","SNRPD2","PSMB6","PGLS","GADD45GIP1","C4orf3","DRAP1","MYL12A",
+"ORMDL2","VDAC3","C1QBP","CISD3","FLNA","NDUFB9","H2AFY","CTXN1","CD81","SNF8",
+"TSTA3","S100A1","SNRPG","HRAS","C19orf70","SRD5A3","CCK","COA3","METTL26","YWHAB",
+"ENO1","COX4I1","GTF3C6","SRSF9","RPL27","RPL23A","VWA1","TMEM147","NDUFC1","RPS7")
+
+length(C12)
+
+C19 <- c("HIST1H4C","UBE2C","CENPF","CKS2","HMGB2","UBE2S","TOP2A","KRT8","KRT19","STMN1",
+"ACTB","S100A9","DYNLL1","NUSAP1","TACSTD2","TPX2","ATAD2","DUT","PCLAF","HMGB1",
+"CD24","SMC4","WFDC2","ATP5MC3","TUBA1B","C15orf48","MKI67","HMGN2","KRT81","TK1",
+"UBE2T","CCL2","PTTG1","S100A13","KRT18","IFITM3","MUC1","FXYD3","CARHSP1","JPT1",
+"CD74","EMP2","CDK1","GATA3","TXN","GAPDH","PFN1","MYL6","LSM5","ARL6IP1",
+"BIRC5","KIF20B","CCNB1","KRT7","CEACAM6","RANBP1","POLR2L","GGCT","GTF2A2","NDUFC2",
+"CCND1","TMPO","PKM","SNRPD1","RPL39L","H2AFZ","DTYMK","IL24","MIF","SNRPE",
+"DBI","ATP5IF1","CDKN3","ASPM","EGLN3","FXYD5","RPA3","KPNA2","HNRNPA2B1","MAD2L1",
+"TUBB","SNRPF","SRSF2","ZWINT","LY6E","TYMS","NDUFB1","IFITM2","TPI1","ECT2",
+"HMGB3","GSTP1","CENPA","CCT6A","HIGD1A","CDC20","UQCRQ","NUDT1","SLC16A6","HSP90AA1",
+"PKMYT1","XBP1","HSBP1","RPS26","CFL1","PSMB3","NDUFS6","PPIA","CACYBP","SRSF3",
+"MRPL20","LDHA","SKA2","RAN","NUCKS1","IQGAP3","RNASEH2C","ID1","SUB1","AURKA",
+"NDUFA4","ITGA2","CENPE","SAP30","ARHGDIB","RHOC","CLU","MINOS1","CTSL","CKAP2",
+"MIS18A","CENPW","ANP32E","PRC1","NDUFB9","SLC7A2","BASP1","PHLDA1","SMC2","SGO1",
+"NDUFB10","ANLN","POMP","MDK","LRR1","PSMA7","TROAP","BARD1","RFC3","CKLF",
+"ORC6","HIF1A","S100A11","S100A2","HELLS","CBX3","NEK2","B2M","SUMO2","STC1",
+"MYBL2","C12orf75","CENPK","MCM3","CYR61","GMNN","GTSE1","H3F3A","BTF3","RPSA",
+"BCL3","MACC1","ALYREF","TUBG1","LINC00467","NMB","SOCS3","ELOB","RPL23A","ALDH1A3",
+"CCNB2","RACGAP1","FABP5","FAM83D","PLAT","PLAUR","RAD51AP1","SHCBP1","CDC25B","FLNA",
+"RRM1","PLSCR1","VWA1","AQP3","GALNT6","CHEK1","KIF23","KNL1","RRM2","PBK",
+"CENPH","PLAU","CEP55","CSE1L","MAP1B","TGFB2","EGR1","SLC12A2","CEMIP","TCIM",
+"HMMR","VRK1","DIAPH3","NET1","PHF19","CENPM","CLSPN","CENPU","EPPK1","BRCA1",
+"TMEM158","ODC1","NTHL1","TEAD2","GALK1","CKAP5","PRSS3","SPC25","GAL","NUF2",
+"LDHB","SH3RF1","STK39","E2F1","KIF4A","KIF2C","MAPRE2","TCOF1","PLK1","TEAD1",
+"CCNA2","SGO2","ZNF703","P3H4","PLOD2","IFITM1","NCAPH","PRPSAP1","CDCA4","GIT1",
+"BTG3","CDC42EP4","CDCA8","TPRN","PKIB","FANCI","CHD7","KIF11","KIFC1","SLCO3A1","MXRA7")
+
+length(C19)
+
+sig_list <- list(
+  C3 = C3,
+  C12 = C12,
+  C19= C19)
+
+sig_list <- lapply(sig_list, function(g) intersect(g, rownames(epithelial4)))
+sapply(sig_list, length)
+
+# Module scores (Seurat)
+epithelial4_cells_annot <- AddModuleScore(
+  object   = epithelial4,
+  features = sig_list,
+  name     = names(sig_list))
+
+md <- epithelial4_cells_annot@meta.data
+
+C3_col <- grep("^C3\\d+$", colnames(md), value = TRUE)[1]
+C12_col  <- grep("^C12\\d+$", colnames(md), value = TRUE)[1]
+C19_col  <- grep("^C19\\d+$", colnames(md), value = TRUE)[1]
+
+colnames(md)[colnames(md) == C3_col] <- "C3"
+colnames(md)[colnames(md) == C12_col]  <- "C12"
+colnames(md)[colnames(md) == C19_col]  <- "C19"
+
+
+epithelial4_cells_annot@meta.data <- md
+
+grep("^C3$|^C12$|^C19$", colnames(epithelial4_cells_annot@meta.data), value = TRUE)
+head(epithelial4_cells_annot@meta.data[, c("C3","C12","C19")])
+
+VlnPlot(
+  epithelial4_cells_annot,
+  features = c("C3","C12","C19"),
+  pt.size = 0)
+```
+
+#signature in clusters 2, 3, 4 
+##scTAM-resistance-C3 
+##scTAM-resistance-C12
+##scTAM-resistance-C19
+```{r}
+cluster_id <- "4"
+cluster_obj <- subset(epithelial4, idents = cluster_id)
+
+meta <- cluster_obj@meta.data
+counts <- GetAssayData(cluster_obj, assay = "RNA", layer = "counts")
+
+samples <- sort(unique(meta$sample_name))
+
+coldata <- data.frame(
+  sample = samples,
+  condition = ifelse(samples %in% c("A", "B"), "recurrence", "healthy"),
+  stringsAsFactors = FALSE
+)
+rownames(coldata) <- coldata$sample
+coldata$condition <- factor(coldata$condition, levels = c("healthy", "recurrence"))
+
+table(meta$sample_name)
+coldata
+
+C3_genes <- intersect(C3, rownames(counts))
+C12_genes <- intersect(C12, rownames(counts))
+C19_genes <- intersect(C19, rownames(counts))
+
+
+cat("C3 genes present:", length(C3_genes), "\n")
+cat("C12 genes present:", length(C12_genes), "\n")
+cat("C19 genes present:", length(C19_genes), "\n")
+
+
+score_mean <- function(mat, genes) {
+  genes <- intersect(genes, rownames(mat))
+  if (length(genes) < 3) stop("Too few genes present for the signature.")
+  colMeans(mat[genes, , drop = FALSE], na.rm = TRUE)
+}
+
+pb_counts <- sapply(samples, function(s) {
+  cells_s <- rownames(meta)[meta$sample_name == s]
+  Matrix::rowSums(counts[, cells_s, drop = FALSE])
+})
+
+pb_counts <- as.matrix(pb_counts)
+mode(pb_counts) <- "integer"
+
+group <- coldata[colnames(pb_counts), "condition"]
+
+y <- DGEList(counts = pb_counts, group = group)
+keep <- filterByExpr(y, group = group)
+y <- y[keep, , keep.lib.sizes = FALSE]
+y <- calcNormFactors(y)
+
+design <- model.matrix(~ group)
+y <- estimateDisp(y, design)
+
+logcpm <- cpm(y, log = TRUE, prior.count = 2)
+expr_pb <- as.matrix(logcpm)
+
+C3_genes_pb <- intersect(C3_genes, rownames(expr_pb))
+C12_genes_pb <- intersect(C12_genes, rownames(expr_pb))
+C19_genes_pb <- intersect(C19_genes, rownames(expr_pb))
+
+
+scores_pb <- rbind(
+  C3 = score_mean(expr_pb, C3_genes_pb),
+  C12 = score_mean(expr_pb, C12_genes_pb),
+  C19 = score_mean(expr_pb, C19_genes_pb)
+)
+
+df_sig <- data.frame(
+  sample = colnames(expr_pb),
+  condition = factor(ifelse(colnames(expr_pb) %in% c("A", "B"), "recurrence", "healthy"),
+                     levels = c("healthy", "recurrence")),
+  C3 = as.numeric(scores_pb["C3", ]),
+  C12 = as.numeric(scores_pb["C12", ]),
+  C19 = as.numeric(scores_pb["C19", ]),
+  stringsAsFactors = FALSE
+)
+
+print(df_sig)
+
+
+# Single-cell signature scores
+expr_sc <- GetAssayData(cluster_obj, assay = "RNA", layer = "data")
+
+C3_genes_sc <- intersect(C3_genes, rownames(expr_sc))
+C12_genes_sc <- intersect(C12_genes, rownames(expr_sc))
+C19_genes_sc <- intersect(C19_genes, rownames(expr_sc))
+
+
+C3_sc <- score_mean(expr_sc, C3_genes_sc)
+C12_sc <- score_mean(expr_sc, C12_genes_sc)
+C19_sc <- score_mean(expr_sc, C19_genes_sc)
+
+
+df_cells <- data.frame(
+  cell = colnames(cluster_obj),
+  sample = cluster_obj$sample_name,
+  condition = factor(
+    ifelse(cluster_obj$sample_name %in% c("A", "B"), "recurrence", "healthy"),
+    levels = c("healthy", "recurrence")
+  ),
+  C3 = as.numeric(C3_sc),
+  C12 = as.numeric(C12_sc),
+  C19 = as.numeric(C19_sc),
+  stringsAsFactors = FALSE
+)
+
+df_long_cells <- df_cells %>%
+  pivot_longer(
+    cols = c(C3, C12, C19),
+    names_to = "signature",
+    values_to = "score"
+  )
+
+df_long_cells$sample <- factor(df_long_cells$sample, levels = c("A", "B", "C", "D"))
+
+# statistic single-cell
+stat_test <- compare_means(
+  score ~ condition,
+  data = df_long_cells,
+  group.by = "signature",
+  method = "wilcox.test"
+)
+
+stat_y <- df_long_cells %>%
+  group_by(signature) %>%
+  summarise(y.position = max(score, na.rm = TRUE) * 1.05, .groups = "drop")
+
+stat_test <- left_join(stat_test, stat_y, by = "signature")
+stat_test$label <- paste0("Healthy vs recurrence\np = ", signif(stat_test$p, 3))
+
+print(stat_test)
+
+write.xlsx(stat_test, file = "stat_Signature_scTAM-resistance_cluster4.xlsx")
+
+p_sample <- ggplot(df_long_cells, aes(x = sample, y = score, fill = sample)) +
+  geom_violin(trim = FALSE, scale = "width", alpha = 0.8) +
+  facet_wrap(~ signature, scales = "free_y") +
+  scale_fill_manual(values = c(
+    "A" = "red",
+    "B" = "blue",
+    "C" = "deeppink",
+    "D" = "orange"
+  )) +
+  coord_cartesian(clip = "off") +
+  theme_classic(base_size = 14) +
+  theme(
+    plot.margin = margin(t = 25, r = 10, b = 10, l = 10)
+  ) +
+  labs(
+    title = paste("Violin Signature_scTAM-resistance cluster", cluster_id),
+    x = "Sample",
+    y = "Single-cell signature score")
+
+print(p_sample)
+
+```
+
+
+
+
+#pathway epithelial
+#cluster
+```{r}
+meta <- epithelial4@meta.data
+counts <- GetAssayData(epithelial4, assay = "RNA", layer = "counts")
+
+cluster <- sort(unique(meta$Epithelial_subcluster))
+
+pb_counts_cluster <- sapply(cluster, function(s) {
+  cells_s <- rownames(meta)[meta$Epithelial_subcluster == s]
+  Matrix::rowSums(counts[, cells_s, drop = FALSE])
+})
+
+pb_counts_cluster <- as.matrix(pb_counts_cluster)
+mode(pb_counts_cluster) <- "integer"
+colnames(pb_counts_cluster) <- cluster
+
+dim(pb_counts_cluster)   # genes x cluster
+
+dge_2 <- DGEList(counts = pb_counts_cluster)
+logCPM_pb_cluster <- edgeR::cpm(dge_2, log = TRUE, prior.count = 1)
+
+m_hallmark <- msigdbr(species = "Homo sapiens", category = "H")
+
+hallmark_list <- m_hallmark |>
+  split(m_hallmark$gs_name) |>
+  lapply(function(df) unique(df$gene_symbol))
+
+gsva_par <- gsvaParam(
+  exprData = as.matrix(logCPM_pb_cluster),   # genes x cluster
+  geneSets = hallmark_list,
+  kcdf = "Gaussian",
+  minSize = 10
+)
+
+gsva_res <- gsva(gsva_par, verbose = TRUE)
+rownames(gsva_res) <- sub("^HALLMARK_", "", rownames(gsva_res))
+
+lims <- range(gsva_res, na.rm = TRUE)
+
+col_fun <- colorRamp2(
+  c(lims[1], 0, lims[2]),
+  c("#2166AC", "white", "#B2182B")
+)
+
+Heatmap(
+  as.matrix(gsva_res),
+  name = "GSVA score",
+  col = col_fun,
+  cluster_rows = TRUE,
+  cluster_columns = FALSE,
+  row_names_gp = gpar(fontsize = 9),
+  column_title = "Epithelial_subcluster",
+  column_names_rot = 0)
+```
+
+# selection by variance
+```{r, fig.height=8,fig.width=8}
+meta <- epithelial4@meta.data
+counts <- GetAssayData(epithelial4, assay = "RNA", layer = "counts")
+
+cluster <- sort(unique(meta$Epithelial_subcluster))
+
+pb_counts_cluster <- sapply(cluster, function(s) {
+  cells_s <- rownames(meta)[meta$Epithelial_subcluster == s]
+  Matrix::rowSums(counts[, cells_s, drop = FALSE])
+})
+
+pb_counts_cluster <- as.matrix(pb_counts_cluster)
+mode(pb_counts_cluster) <- "integer"
+colnames(pb_counts_cluster) <- cluster
+
+dge_2 <- DGEList(counts = pb_counts_cluster)
+logCPM_pb_cluster <- edgeR::cpm(dge_2, log = TRUE, prior.count = 1)
+
+m_hallmark <- msigdbr(species = "Homo sapiens", category = "H")
+
+hallmark_list <- m_hallmark |>
+  split(m_hallmark$gs_name) |>
+  lapply(function(df) unique(df$gene_symbol))
+
+gsva_par <- gsvaParam(
+  exprData = as.matrix(logCPM_pb_cluster),
+  geneSets = hallmark_list,
+  kcdf = "Gaussian",
+  minSize = 10
+)
+
+gsva_res <- gsva(gsva_par, verbose = TRUE)
+rownames(gsva_res) <- sub("^HALLMARK_", "", rownames(gsva_res))
+
+pathway_var <- apply(gsva_res, 1, var, na.rm = TRUE)
+pathway_var <- sort(pathway_var, decreasing = TRUE)
+
+top_n <- 20
+top_pathways <- names(pathway_var)[1:top_n]
+
+gsva_top <- gsva_res[top_pathways, , drop = FALSE]
+
+lims <- range(gsva_top, na.rm = TRUE)
+
+
+col_fun <- circlize::colorRamp2(
+  c(-1, 0, 1),
+  c("#2166AC", "white", "#B2182B")
+)
+
+Heatmap(
+  as.matrix(gsva_top),
+  name = "GSVA score",
+  col = col_fun,
+  cluster_rows = TRUE,
+  cluster_columns = FALSE,
+  row_names_gp = gpar(fontsize = 9),
+  column_title = "Epithelial_subcluster",
+  column_names_rot = 0)
+```
+
+#slingshot code pseudotime
+```{r}
+epithelial4$Epithelial_subcluster
+Idents(epithelial4) <- "Epithelial_subcluster"
+sce <- as.SingleCellExperiment(epithelial4)
+umap_name <- "UMAP_EPITHELIAL"
+stopifnot(umap_name %in% names(reducedDims(sce)))
+reducedDims(sce)$umap <- reducedDims(sce)[[umap_name]]
+
+colData(sce)$Epithelial_subcluster <- factor(epithelial4$Epithelial_subcluster)
+
+sce <- slingshot(
+  sce,
+  clusterLabels = "Epithelial_subcluster",
+  reducedDim    = "umap",
+  start.clus    = "0"
+)
+
+pt <- slingPseudotime(sce)   # cells x lineages
+n_lin <- ncol(pt)
+
+colnames(pt) <- paste0("slingshot_pt_L", seq_len(n_lin))
+
+epithelial4 <- AddMetaData(epithelial4, as.data.frame(pt))
+
+w <- slingCurveWeights(sce)  # cells x lineages
+best_lin <- max.col(w, ties.method = "first")
+
+pt_best <- pt[cbind(seq_len(nrow(pt)), best_lin)]
+epithelial4$slingshot_lineage <- factor(best_lin, levels = seq_len(n_lin))
+epithelial4$slingshot_pt_best <- pt_best
+
+emb <- Embeddings(epithelial4, reduction = "umap_epithelial")
+pt1 <- epithelial4$slingshot_pt_best
+
+n_col <- 100
+cols <- viridis(n_col)
+
+pt_col <- rep("grey80", length(pt1))
+valid <- !is.na(pt1)
+pt_col[valid] <- cols[cut(pt1[valid], breaks = n_col, include.lowest = TRUE)]
+
+op <- par(no.readonly = TRUE)
+par(mar = c(5, 5, 4, 8), xpd = NA)
+
+plot(
+  emb[, 1], emb[, 2],
+  pch = 16, cex = 0.35,
+  col = pt_col,
+  xlab = "UMAP_1", ylab = "UMAP_2",
+  main = "Slingshot pseudotime (all lineages) — Epithelial cells"
+)
+
+curves <- slingCurves(sce)
+for (i in seq_along(curves)) {
+  lines(curves[[i]]$s[, 1], curves[[i]]$s[, 2],
+        lwd = 2.5, col = "black")
+}
+
+legend_vals <- pretty(range(pt1[valid]), n = 5)
+legend_cols <- cols[cut(legend_vals, breaks = n_col, include.lowest = TRUE)]
+
+legend(
+  "topright",
+  inset = c(-0.25, 0),
+  legend = round(legend_vals, 2),
+  fill   = legend_cols,
+  title  = "Pseudotime",
+  border = NA,
+  bty    = "n"
+)
+
+par(op)
+```
+
+#oncotype score epithelial x samples
+```{r}
+meta <- epithelial4@meta.data
+
+table(meta$Epithelial_subcluster)
+table(meta$sample_name)
+
+counts <- GetAssayData(epithelial4, assay = "RNA", layer = "counts")
+
+samples <- sort(unique(meta$sample_name))
+pb_counts <- sapply(samples, function(s) {
+  cells <- rownames(meta)[meta$sample_name == s]
+  Matrix::rowSums(counts[, cells, drop = FALSE])
+})
+
+pb_counts <- as.matrix(pb_counts)
+mode(pb_counts) <- "integer"
+colnames(pb_counts) <- samples
+
+# edgeR normalization
+y <- DGEList(counts = pb_counts)
+y <- calcNormFactors(y)
+
+logcpm <- cpm(y, log = TRUE, prior.count = 2)
+expr <- as.matrix(logcpm)
+expr_ok <- expr[rownames(expr) %in% rownames(annot_ok2), , drop = FALSE]
+
+expr_ok_t <- t(expr_ok)
+
+onc <- genefu::oncotypedx(
+  data = expr_ok_t,
+  annot = annot_ok2,
+  do.mapping = TRUE)
+
+df_onc <- data.frame(
+  sample = names(onc$score),
+  RS = as.numeric(onc$score))
+
+df_onc
+
+# write.xlsx(df_onc, file = "df_onc_epithelial.xlsx", rowNames = FALSE)
+```
+
+#analysis singlecell  addmodule score
+```{r}
+data(sig.oncotypedx)
+head(sig.oncotypedx)
+
+obj <- epithelial4
+
+#geni estratti da Oncotype DX
+oncotype_genes <- unique(sig.oncotypedx$symbol)
+oncotype_genes <- oncotype_genes[!is.na(oncotype_genes)]
+oncotype_genes <- intersect(oncotype_genes, rownames(obj))
+length(oncotype_genes)
+oncotype_genes
+
+obj <- AddModuleScore(
+  object = obj,
+  features = list(oncotype_genes),
+  name = "OncotypeScore"
+)
+
+obj$condition <- ifelse(obj$sample_name %in% c("A", "B"), "recurrence", "healthy")
+obj$condition <- factor(obj$condition, levels = c("healthy", "recurrence"))
+
+obj$sample_name <- factor(obj$sample_name, levels = c("A", "B", "C", "D"))
+obj$Epithelial_subcluster <- factor(obj$Epithelial_subcluster , levels = c("0", "1", "2", "3", "4"))
+
+# dataframe da Seurat
+df_plot <- FetchData(
+  obj,
+  vars = c("OncotypeScore1", "sample_name", "condition", "Epithelial_subcluster")
+)
+
+
+
+VlnPlot(
+  obj,
+  features = "OncotypeScore1",
+  group.by = "sample_name",
+  pt.size = 0,
+  cols = c("red", "blue", "deeppink", "orange")
+) +
+theme_classic(base_size = 14) +
+labs(y = "Oncotype module score", x = "Sample")
+
+
+VlnPlot(
+  obj,
+  features = "OncotypeScore1",
+  group.by = "Epithelial_subcluster",
+  pt.size = 0, 
+  cols = c("#A6A600", "#F8766D", "#00BF7D","#00B0F6","#E76BF3")
+  ) +
+theme_classic(base_size = 14) +
+labs(y = "Oncotype module score", x = "Epithelial_subcluster")
+
+
+
+wilcox.test(OncotypeScore1 ~ condition, data = df_plot)
+stat_compare_means(method = "wilcox.test")
+
+VlnPlot(
+  obj,
+  features = "OncotypeScore1",
+  group.by = "condition",
+  pt.size = 0,
+  cols = c("darkseagreen3",  "salmon2")
+) +
+stat_compare_means(method = "wilcox.test", label = "p.format") +
+theme_classic(base_size = 14) +
+labs(y = "Oncotype module score", x = "Condition")
+
+
+
+
+df_plot$sample_name <- factor(df_plot$sample_name, levels = c("A", "B", "C", "D"))
+
+
+df_plot <- FetchData(
+  obj,
+  vars = c("OncotypeScore1", "condition", "sample_name", "Epithelial_subcluster")
+)
+
+df_plot$condition <- factor(df_plot$condition, levels = c("healthy", "recurrence"))
+df_plot$sample_name <- factor(df_plot$sample_name, levels = c("A", "B", "C", "D"))
+df_plot$Epithelial_subcluster <- factor(df_plot$Epithelial_subcluster, levels = c("0", "1", "2", "3", "4"))
+
+
+ggplot(df_plot, aes(x = condition, y = OncotypeScore1, fill = condition)) +
+  geom_violin(trim = FALSE, scale = "width") +
+  stat_compare_means(method = "wilcox.test", label = "p.format") +
+  facet_wrap(~ Epithelial_subcluster, nrow = 1) +
+  theme_classic(base_size = 14) +
+  labs(y = "Oncotype module score", x = "") +
+  scale_fill_manual(values = c("healthy" = "darkseagreen3", "recurrence" = "salmon2"))
+
+wilcox_cluster <- df_plot %>%
+  group_by(Epithelial_subcluster) %>%
+  summarise(
+    p_value = wilcox.test(OncotypeScore1 ~ condition)$p.value,
+    .groups = "drop"
+  )
+
+wilcox_cluster
+
+df_sample_cluster <- df_plot %>%
+  group_by(sample_name, condition, Epithelial_subcluster) %>%
+  summarise(OncotypeScore1 = median(OncotypeScore1), .groups = "drop")
+
+```
+
+#analisi cluster 4 vs other
+```{r}
+DefaultAssay(epithelial4) <- "RNA"
+Idents(epithelial4) <- epithelial4$Epithelial_subcluster
+
+markers_c4_sc <- FindMarkers(
+  object = epithelial4,
+  ident.1 = "4",
+  ident.2 = NULL,         
+  only.pos = TRUE,
+  test.use = "wilcox",
+  logfc.threshold = 0.25,
+  min.pct = 0.10
+)
+
+markers_c4_sc <- markers_c4_sc %>%
+  tibble::rownames_to_column("gene") %>%
+  arrange(desc(avg_log2FC))
+
+head(markers_c4_sc, 20)
+```
+
+# cytotrace
+```{r}
+run_ct2_slingshot_check <- function(
+    seu,
+    pt_col = "slingshot_pt_best",
+    cluster_col = "Epithelial_subcluster",
+    species = "human",
+    seed = 14,
+    batch_size = 10000,
+    smooth_batch_size = 1000,
+    ncores = 1
+) {
+  valid_cells <- colnames(seu)[!is.na(seu[[pt_col]][, 1])]
+  seu_sub <- subset(seu, cells = valid_cells)
+
+  message("Cellule usate: ", length(valid_cells))
+
+  counts <- GetAssayData(seu_sub, assay = "RNA", layer = "counts")
+  counts_df <- as.data.frame(as.matrix(counts))
+
+  ct2 <- cytotrace2(
+    counts_df,
+    species = species,
+    seed = seed,
+    batch_size = batch_size,
+    smooth_batch_size = smooth_batch_size,
+    ncores = ncores
+  )
+
+  ct2$cell_id <- rownames(ct2)
+
+  meta <- seu_sub@meta.data %>%
+    tibble::rownames_to_column("cell_id")
+
+  df <- ct2 %>%
+    dplyr::inner_join(meta, by = "cell_id") %>%
+    dplyr::mutate(slingshot_pt = .data[[pt_col]]) %>%
+    dplyr::filter(!is.na(slingshot_pt), !is.na(CytoTRACE2_Score))
+
+  cor_res <- suppressWarnings(
+    cor.test(
+      df$slingshot_pt,
+      df$CytoTRACE2_Score,
+      method = "spearman",
+      exact = FALSE
+    )
+  )
+
+  rho <- unname(cor_res$estimate)
+  pval <- cor_res$p.value
+
+  message(sprintf("Spearman rho = %.3f ; p = %.3e", rho, pval))
+
+  df <- df %>%
+    dplyr::mutate(pt_bin = dplyr::ntile(slingshot_pt, 10))
+
+  bin_df <- df %>%
+    dplyr::group_by(pt_bin) %>%
+    dplyr::summarise(
+      median_ct2 = median(CytoTRACE2_Score, na.rm = TRUE),
+      .groups = "drop"
+    )
+
+  p <- ggplot(df, aes(x = slingshot_pt, y = CytoTRACE2_Score)) +
+    geom_point(size = 0.4, alpha = 0.25) +
+    geom_smooth(method = "loess", se = TRUE) +
+    theme_classic() +
+    labs(
+      x = "Slingshot pseudotime",
+      y = "CytoTRACE2 score",
+      title = paste0(
+        "CytoTRACE2 vs Slingshot (rho=",
+        round(rho, 3), ", p=", signif(pval, 3), ")"
+      )
+    )
+
+  list(
+    df = df,
+    cor_test = cor_res,
+    plot = p,
+    bin_df = bin_df
+  )
+}
+
+
+res_ct2 <- run_ct2_slingshot_check(
+  seu = epithelial4,
+  ncores = 1)
+
+res_ct2$cor_test
+res_ct2$plot
+head(res_ct2$df)
+
+#save(res_ct2,file="res_ct2.RData")
+
+ggplot(res_ct2$df, aes(x = slingshot_pt, y = CytoTRACE2_Score)) +
+  geom_point(size = 0.5, alpha = 0.3) +
+  geom_smooth(method = "loess", color = "red") +
+  theme_classic() +
+  labs(
+    x = "Slingshot pseudotime",
+    y = "CytoTRACE2 score"
+  )
+
+
+epithelial4$CytoTRACE2_Score <- res_ct2$df$CytoTRACE2_Score[
+  match(colnames(epithelial4), res_ct2$df$cell_id)
+]
+
+min_val <- min(epithelial4$CytoTRACE2_Score, na.rm = TRUE) #0.001683435
+max_val <- max(epithelial4$CytoTRACE2_Score, na.rm = TRUE) #0.3113251
+
+plot_df <- FetchData(
+  epithelial4,
+  vars = c("CytoTRACE2_Score", "umapepithelial_1", "umapepithelial_2")
+)
+
+ggplot(plot_df, aes(x = umapepithelial_1, y = umapepithelial_2, color = CytoTRACE2_Score)) +
+  geom_point(size = 0.4) +
+  scale_color_gradientn(
+    colors = c("yellow", "red", "blue"),
+    limits = c(min_val, max_val),
+    oob = scales::squish
+  ) +
+  theme_classic() +
+  labs(
+    title = "CytoTRACE2_Score",
+    x = "umapepithelial_1",
+    y = "umapepithelial_2",
+    color = "CytoTRACE2 score"
+  )
+
+ggplot(plot_df, aes(x = umapepithelial_1, y = umapepithelial_2, color = CytoTRACE2_Score)) +
+  geom_point(size = 0.4) +
+ scale_color_gradientn(
+  colors = c("#2166AC", "#67A9CF", "#F7F7F7", "#EF8A62", "#B2182B"),
+  limits = c(min_val, max_val),
+  oob = scales::squish
+) +
+  theme_classic() +
+  labs(
+    title = "CytoTRACE2_Score",
+    x = "umapepithelial_1",
+    y = "umapepithelial_2",
+    color = "CytoTRACE2 score"
+  )
+
+
+
+ggplot(plot_df, aes(x = umapepithelial_1, y = umapepithelial_2, color = CytoTRACE2_Score)) +
+  geom_point(size = 0.5, alpha = 0.9) +
+  scale_color_viridis_c(
+    limits = c(min_val, max_val),
+    option = "viridis",
+    oob = scales::squish
+  ) +
+  theme_classic(base_size = 14) +
+  labs(
+    title = "CytoTRACE2 score",
+    x = "UMAP 1",
+    y = "UMAP 2",
+    color = "CytoTRACE2"
+  )
+
+
+ggplot(plot_df, aes(x = umapepithelial_1, y = umapepithelial_2, color = CytoTRACE2_Score)) +
+  geom_point(size = 0.45, alpha = 0.9) +
+  scale_color_viridis_c(
+    option = "magma",
+    limits = c(min_val, max_val),
+    oob = scales::squish
+  ) +
+  theme_classic(base_size = 14) +
+  labs(
+    title = "CytoTRACE2 score",
+    x = "UMAP 1",
+    y = "UMAP 2",
+    color = "CytoTRACE2"
+  )
+
+
+low_q  <- quantile(plot_df$CytoTRACE2_Score, 0.01, na.rm = TRUE)
+high_q <- quantile(plot_df$CytoTRACE2_Score, 0.99, na.rm = TRUE)
+
+ggplot(plot_df, aes(x = umapepithelial_1, y = umapepithelial_2, color = CytoTRACE2_Score)) +
+  geom_point(size = 0.5, alpha = 0.9) +
+    scale_color_viridis_c(
+    option = "viridis",
+    limits = c(low_q, high_q),
+    oob = scales::squish
+  ) +
+  theme_classic(base_size = 14) +
+  labs(
+    title = "CytoTRACE2 score",
+    x = "UMAP 1",
+    y = "UMAP 2",
+    color = "CytoTRACE2"
+  )
+
+
+
+ggplot(plot_df, aes(x = umapepithelial_1, y = umapepithelial_2, color = CytoTRACE2_Score)) +
+  geom_point(size = 0.5, alpha = 0.9) +
+  scale_color_gradientn(
+colors = c("#2166AC", "#67A9CF", "#F7F7F7", "#EF8A62", "#B2182B"),
+    limits = c(low_q, high_q),
+    oob = scales::squish
+  ) +
+  theme_classic(base_size = 14) +
+  labs(
+    title = "CytoTRACE2 score",
+    x = "UMAP 1",
+    y = "UMAP 2",
+    color = "CytoTRACE2"
+  )
+
+cluster_colors <- c(
+  "0" = "#A3A500",
+  "1" = "#F8766D",
+  "2" = "#00BF7D",
+  "3" = "#00B0F6",
+  "4" = "#E76BF3"
+)
+
+
+ggplot(res_ct2$df, aes(x = Epithelial_subcluster, y = CytoTRACE2_Score, fill = Epithelial_subcluster)) +
+  geom_boxplot(outlier.shape = NA, alpha = 0.8) +  # nasconde outlier duplicati
+  geom_jitter(
+    width = 0.2,
+    size = 0.4,
+    alpha = 0.4,
+    color = "black"
+  ) +
+  scale_fill_manual(values = cluster_colors) +
+  theme_classic() +
+  labs(
+    x = "Cluster",
+    y = "CytoTRACE2 score",
+    title = "CytoTRACE2 score by epithelial subcluster"
+  ) +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    legend.position = "none"
+  )
+    
+kruskal.test(CytoTRACE2_Score ~ Epithelial_subcluster, data = res_ct2$df)
+pairwise.wilcox.test(
+  res_ct2$df$CytoTRACE2_Score,
+  res_ct2$df$Epithelial_subcluster,
+  p.adjust.method = "BH"
+)
+
+cor.test(
+  res_ct2$df$slingshot_pt,
+  res_ct2$df$CytoTRACE2_Score,
+  method = "spearman"
+)
+
+res_ct2$bin_df
+
+cor.test(
+  res_ct2$df$slingshot_pt,
+  res_ct2$df$preKNN_CytoTRACE2_Score,
+  method = "spearman"
+)
+
+pt_inv <- max(res_ct2$df$slingshot_pt) - res_ct2$df$slingshot_pt
+
+cor.test(
+  pt_inv,
+  res_ct2$df$CytoTRACE2_Score,
+  method = "spearman"
+)
+
+VlnPlot(epithelial4, features = "CytoTRACE2_Score", group.by = "Epithelial_subcluster")
+```
+
+```{r}
+res_ct2$df$Epithelial_subcluster <- as.character(res_ct2$df$Epithelial_subcluster)
+
+# Spearman
+spearman_res <- res_ct2$cor_test
+
+spearman_df <- data.frame(
+  test = spearman_res$method,
+  rho = unname(spearman_res$estimate),
+  p_value = spearman_res$p.value,
+  n_cells = nrow(res_ct2$df)
+)
+
+# statistic
+global_stats <- res_ct2$df %>%
+  dplyr::summarise(
+    n_cells = dplyr::n(),
+    mean_ct2 = mean(CytoTRACE2_Score, na.rm = TRUE),
+    median_ct2 = median(CytoTRACE2_Score, na.rm = TRUE),
+    sd_ct2 = sd(CytoTRACE2_Score, na.rm = TRUE),
+    min_ct2 = min(CytoTRACE2_Score, na.rm = TRUE),
+    max_ct2 = max(CytoTRACE2_Score, na.rm = TRUE),
+    mean_pt = mean(slingshot_pt, na.rm = TRUE),
+    median_pt = median(slingshot_pt, na.rm = TRUE)
+  )
+
+# Statistic cluster
+cluster_stats <- res_ct2$df %>%
+  dplyr::group_by(Epithelial_subcluster) %>%
+  dplyr::summarise(
+    n_cells = dplyr::n(),
+    mean_ct2 = mean(CytoTRACE2_Score, na.rm = TRUE),
+    median_ct2 = median(CytoTRACE2_Score, na.rm = TRUE),
+    sd_ct2 = sd(CytoTRACE2_Score, na.rm = TRUE),
+    IQR_ct2 = IQR(CytoTRACE2_Score, na.rm = TRUE),
+    min_ct2 = min(CytoTRACE2_Score, na.rm = TRUE),
+    max_ct2 = max(CytoTRACE2_Score, na.rm = TRUE),
+    mean_pt = mean(slingshot_pt, na.rm = TRUE),
+    median_pt = median(slingshot_pt, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+# Kruskal test
+kruskal_res <- kruskal.test(CytoTRACE2_Score ~ Epithelial_subcluster, data = res_ct2$df)
+
+kruskal_df <- data.frame(
+  test = kruskal_res$method,
+  statistic = unname(kruskal_res$statistic),
+  df = unname(kruskal_res$parameter),
+  p_value = kruskal_res$p.value
+)
+
+#Pairwise Wilcoxon
+pairwise_res <- pairwise.wilcox.test(
+  x = res_ct2$df$CytoTRACE2_Score,
+  g = res_ct2$df$Epithelial_subcluster,
+  p.adjust.method = "BH"
+)
+
+pairwise_df <- as.data.frame(as.table(pairwise_res$p.value))
+colnames(pairwise_df) <- c("cluster_1", "cluster_2", "p_adj_BH")
+
+pairwise_df <- pairwise_df %>%
+  dplyr::filter(!is.na(p_adj_BH)) %>%
+  dplyr::mutate(
+    significance = dplyr::case_when(
+      p_adj_BH < 0.0001 ~ "****",
+      p_adj_BH < 0.001  ~ "***",
+      p_adj_BH < 0.01   ~ "**",
+      p_adj_BH < 0.05   ~ "*",
+      TRUE ~ "ns"
+    )
+  ) %>%
+  dplyr::arrange(p_adj_BH)
+
+# Summary
+summary_df <- data.frame(
+  metric = c(
+    "N cells used",
+    "Spearman rho",
+    "Spearman p-value",
+    "Kruskal-Wallis statistic",
+    "Kruskal-Wallis df",
+    "Kruskal-Wallis p-value"
+  ),
+  value = c(
+    nrow(res_ct2$df),
+    unname(spearman_res$estimate),
+    spearman_res$p.value,
+    unname(kruskal_res$statistic),
+    unname(kruskal_res$parameter),
+    kruskal_res$p.value
+  )
+)
+
+# Export Excel
+# wb <- openxlsx::createWorkbook()
+# 
+# openxlsx::addWorksheet(wb, "Summary")
+# openxlsx::addWorksheet(wb, "Spearman")
+# openxlsx::addWorksheet(wb, "Global_stats")
+# openxlsx::addWorksheet(wb, "Cluster_stats")
+# openxlsx::addWorksheet(wb, "Kruskal")
+# openxlsx::addWorksheet(wb, "Pairwise_Wilcoxon")
+# openxlsx::addWorksheet(wb, "Pseudotime_bins")
+# openxlsx::addWorksheet(wb, "Cell_data")
+# 
+# openxlsx::writeData(wb, "Summary", summary_df)
+# openxlsx::writeData(wb, "Spearman", spearman_df)
+# openxlsx::writeData(wb, "Global_stats", global_stats)
+# openxlsx::writeData(wb, "Cluster_stats", cluster_stats)
+# openxlsx::writeData(wb, "Kruskal", kruskal_df)
+# openxlsx::writeData(wb, "Pairwise_Wilcoxon", pairwise_df)
+# openxlsx::writeData(wb, "Pseudotime_bins", res_ct2$bin_df)
+# openxlsx::writeData(wb, "Cell_data", res_ct2$df)
+# 
+# openxlsx::saveWorkbook(wb, "CytoTRACE2_statistics.xlsx", overwrite = TRUE)
+```
+
+#MKI67
+```{r}
+gene_MKI67 <- c("MKI67")
+
+sig_list_clusters <- list(
+  MKI67 = gene_MKI67
+)
+
+sig_list_clusters <- lapply(sig_list_clusters, function(g) intersect(g, rownames(epithelial4)))
+sapply(sig_list_clusters, length)
+
+# Module scores (Seurat)
+epithelial4_cells_annot_clusters <- AddModuleScore(
+  object   = epithelial4,
+  features = sig_list_clusters,
+  name     = names(sig_list_clusters)  
+)
+
+md_clusters <- epithelial4_cells_annot_clusters@meta.data
+
+MKI67_col <- grep("^MKI67\\d+$", colnames(md_clusters), value = TRUE)[1]
+
+colnames(md_clusters)[colnames(md_clusters) == cluster2_col] <- "MKI67"
+
+epithelial4_cells_annot_clusters@meta.data <- md_clusters
+
+grep("^MKI67$", colnames(epithelial4_cells_annot_clusters@meta.data), value = TRUE)
+head(epithelial4_cells_annot_clusters@meta.data[, c("MKI67")])
+
+VlnPlot(
+  epithelial4_cells_annot_clusters,
+  features = c("MKI67"),
+  pt.size = 0)
+```
