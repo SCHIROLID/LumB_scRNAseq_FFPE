@@ -43,12 +43,22 @@ Stromal_cells <- subset(integ_SC_analysis, subset = SingleR_annot_CellAtlas_filt
 #save(Stromal_cells, file= "Stromal_cells.RData")
 #load("/Users/.../Stromal_cells.RData")
 
-#cells expression COL1A1 e COL1A2
-genes <- c("COL1A1", "COL1A2")
+genes <- c("COL1A1", "COL1A2", "KRT18", "CD68")
+
 counts <- GetAssayData(Stromal_cells, layer = "counts")[genes, , drop = FALSE]
 
-keep_both <- (counts["COL1A1", ] > 2) & (counts["COL1A2", ] > 2) #4775
-seurat_col1 <- subset(Stromal_cells, cells = colnames(Stromal_cells)[keep_both])
+# COL1A1 > 2 e COL1A2 > 2
+# KRT18 = 0 e CD68 = 0
+
+keep_CAF <- (counts["COL1A1", ] > 2) &
+            (counts["COL1A2", ] > 2) &
+            (counts["KRT18", ] == 0) &
+            (counts["CD68", ] == 0)
+
+seurat_col1 <- subset(
+  Stromal_cells,
+  cells = colnames(Stromal_cells)[keep_CAF]
+)
 
 ```
 
@@ -205,7 +215,57 @@ DotPlot(
 ) + RotatedAxis()
 table(CAF_cell_annot$CAF_program)
 ```
+#top genes CAF
+```{r}
+#dot plot
+avg_expr <- AverageExpression(
+  CAF_cell,
+  assays = "RNA",
+  group.by = "Fibro_subcluster",
+  layer = "data"
+)$RNA
 
+#top 10 genes for clusters
+top10_per_cluster <- lapply(colnames(avg_expr), function(cluster) {
+
+  genes <- names(
+    sort(avg_expr[, cluster], decreasing = TRUE)
+  )
+
+  genes <- genes[!grepl("^MT-", genes)]
+
+  head(genes, 15)
+})
+
+names(top10_per_cluster) <- colnames(avg_expr)
+
+top10_per_cluster
+
+top_genes <- unique(unlist(top10_per_cluster))
+
+DotPlot(
+  CAF_cell,
+  features = top_genes,
+  group.by = "Fibro_subcluster",
+  assay = "RNA"
+) + scale_color_gradientn(
+    colours = c("#4575B4", "#FFFFBF", "#D73027"),
+    name = "Average Expression"
+  ) +
+  scale_size(range = c(2, 8)) +
+  RotatedAxis() +
+  labs(
+    title = "Top 15 expressed genes per CAF subcluster",
+    x = "Genes",
+    y = "Fibroblast subclusters",
+    color = "Scaled expression" ) +
+  theme_classic(base_size = 12) +
+  theme(
+  axis.text.x = element_text(angle = 45, hjust = 1),
+    axis.text.y = element_text(size = 10))
+
+
+```
 
 
 ```{r}
