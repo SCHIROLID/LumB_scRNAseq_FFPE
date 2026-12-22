@@ -132,6 +132,14 @@ DotPlot(
   theme(
     axis.text.x = element_text(angle = 45, hjust = 1),
     axis.text.y = element_text(size = 6))
+
+
+VlnPlot(
+  epithelial4,
+  features = c("AURKA", "CDK1", "PLK1", "NEK2"),
+  pt.size = 0,
+  ncol = 3
+)
 ```
 
 #annotation epithelial cell
