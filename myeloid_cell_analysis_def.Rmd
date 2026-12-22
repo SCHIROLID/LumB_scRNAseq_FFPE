@@ -39,6 +39,15 @@ Myeloid_cells <- subset(integ_SC_analysis, subset = SingleR_annot_CellAtlas_filt
 
 table(integ_SC_analysis$SingleR_annot_CellAtlas_filt_CCA)
 
+counts <- GetAssayData(Myeloid_cells, layer = "counts")[genes, , drop = FALSE]
+
+keep_myel <-  (counts["KRT18", ] == 0) 
+
+Myeloid_cells1 <- subset(
+  Myeloid_cells,
+  cells = colnames(Myeloid_cells)[keep_myel]
+) #1739
+
 #save(Myeloid_cells, file= "Myeloid_cells.RData")
 #load("/Users/.../Myeloid_cells.RData")
 ```
@@ -46,13 +55,13 @@ table(integ_SC_analysis$SingleR_annot_CellAtlas_filt_CCA)
 
 #cluster Myeloid cells analysis (4 clusters)
 ```{r}
-Assays(Myeloid_cells)
-Reductions(Myeloid_cells)
-ElbowPlot(Myeloid_cells)
+Assays(Myeloid_cells1)
+Reductions(Myeloid_cells1)
+ElbowPlot(Myeloid_cells1)
 
 # Subclustering using integrated PCA
 Myeloid_cells1 <- FindNeighbors(
-  Myeloid_cells,
+  Myeloid_cells1,
   reduction = "integrated.cca",
   dims = 1:4) 
 
@@ -76,7 +85,7 @@ DimPlot(
   pt.size   = 1
 ) + ggtitle("Myeloid cells – samples")
 
-# Colori per subcluster
+#sub clusters
 DimPlot(
   Myeloid_cells1,
   reduction = "umap_myeloid",
@@ -88,6 +97,50 @@ DimPlot(
 table(Myeloid_cells1$sample_name)
 table(Myeloid_cells1$Myeloid_subcluster)
 
+Myeloid_cells1$Myeloid_subcluster <- as.character(
+  Myeloid_cells1$Myeloid_subcluster
+)
+
+Myeloid_cells1$Myeloid_subcluster[
+  Myeloid_cells1$Myeloid_subcluster %in% c("0", "1")
+] <- "0"
+
+Myeloid_cells1$Myeloid_subcluster <- factor(
+  Myeloid_cells1$Myeloid_subcluster,
+  levels = c(0, 2, 3),
+  labels = c("0", "2", "1")
+)
+
+table(Myeloid_cells1$Myeloid_subcluster)
+
+
+DimPlot(
+  Myeloid_cells1,
+  reduction = "umap_myeloid",
+  group.by = "Myeloid_subcluster",
+  label = FALSE,
+  pt.size = 1,
+  cols = c(
+    "0" = "#4575B4",
+    "1" = "#D73027",
+    "2" = "#FDAE61"
+  )
+) +
+  scale_color_manual(
+    values = c(
+      "0" = "#4575B4",
+      "1" = "#D73027",
+      "2" = "#FDAE61"
+    ),
+    breaks = c("0", "1", "2")
+  ) +
+  ggtitle("Myeloid cells subclustering") 
+
+
+```
+
+
+```{r}
 gene_myel <- c("MRC1", "MSR1", "TREM2", "SIGLEC1", "CD163")
 
 FeaturePlot(
@@ -167,95 +220,64 @@ ggplot(df_perc, aes(x = Sample, y = Percent, fill = Cluster)) +
   scale_y_continuous(expand = c(0, 0))
 
 ```
-
-#annotation cluster #2
+#top genes expression
 ```{r}
-markers_list <- list(c("LYZ", "MARCO", "CD68", "FCGR3A", "IFNA1", "IFNG"))
-genes <- unique(unlist(markers_list))
-
 Idents(Myeloid_cells1) <- "Myeloid_subcluster"
 
-DotPlot(
-  object = Myeloid_cells1,
-  features = genes,
-  assay = "RNA"
-) +
-  RotatedAxis() +
-  labs(title = "DotPlot markers") +
-  theme(
-    axis.text.x = element_text(angle = 45, hjust = 1, size=8))
+markers_myeloid <- FindAllMarkers(
+  Myeloid_cells1,
+  only.pos = TRUE,
+  test.use = "wilcox",
+  logfc.threshold = 0.25,
+  min.pct = 0.10,
+  return.thresh = 0.01
+)
 
-genes_myeloid <- list(c("S100A8", "S100A9", "IL1B", "FCGR2A", "CLEC9A", "CD1C","LY6E", "VCAN", "CTSD", "FCN2", "B2M", "CXCL9", "CXCL10", "IDO1", "CD274", "GZMB", "PRF1", "EGR1", "SIGLEC1", "FABP5", "APOE", "TREM2", "CCL18"))
+#significant genes
+markers_significant <- markers_myeloid %>%
+  filter(p_val_adj < 0.01)
+length(markers_significant$gene)
 
-genes_myeloid <- unique(unlist(genes_myeloid))
+# Top 10 genes for each clusters
+top10_myeloid <- markers_significant %>%
+  group_by(cluster) %>%
+  arrange(desc(avg_log2FC), .by_group = TRUE) %>%
+  slice_head(n = 10) %>%
+  ungroup()
 
-present <- genes_myeloid[genes_myeloid %in% rownames(Myeloid_cells1)]
-missing <- setdiff(genes_myeloid, rownames(Myeloid_cells1))
+table(top10_myeloid$cluster)
 
-present
-missing
+
+#dotplot top 10
+genes_myeloid<- top10_myeloid %>%
+  arrange(as.numeric(as.character(cluster)),
+          desc(avg_log2FC)) %>%
+  pull(gene)
+
+genes_myeloid <- unique(genes_myeloid)
+
+Myeloid_cells1$Myeloid_subcluster
 
 DotPlot(
   object = Myeloid_cells1,
   features = genes_myeloid,
-  assay = "RNA"
-) +
-  RotatedAxis() +
-  labs(title = "DotPlot markers-Myeloid") +
+  group.by = "Myeloid_subcluster",
+  dot.scale = 6,
+  scale = TRUE
+) + scale_color_gradientn(
+    colours = c("#4575B4", "#FFFFBF", "#D73027"),
+    name = "Average Expression"
+  ) +
+  labs(
+    x = "Top 10 marker genes in each cluster",
+    y = "Myeloid subclusters",
+    color = "Scaled expression"
+  ) +
+  theme_classic(base_size = 12) +
   theme(
-    axis.text.x = element_text(angle = 45, hjust = 1, size=8))
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    axis.text.y = element_text(size = 10))
 
-
-
-IFNresp= c("GZMB","PRF1","B2M","CXCL9", "CXCL10", "IDO1", "CD274")
-Macro_extr = c("FABP5", "TREM2", "CCL18", "MARCO", "LYZ", "CD68")
-Dendritiche = c("CLEC9A", "CD1C")
-
-
-myeloid_markers <- list(
-  Monocytes = c("CD14","FCGR3B","FCGR3A"),
-  M1 = c("FCGR1A","CD86", "TLR2", "CCR7", "TNF","IL12A","IL23A", "CXCL10","IL1B", "S100A9", "FCGR2A", "CXCL9", "CCL5", "NFKBIA", "STAT1", "IRF1", "GBP1", "GBP5"),
-  M2 = c("CD163","MRC1","CD200R1","CD80","CD209","IL10","VEGFA","TGFB1", "EGR1","SIGLEC1","MSR1","C1QC","APOE","LGALS3","SPP1"))
-
-# Monocytes = c("CD14","FCGR3B","FCGR3A")
-# M1 = c("FCGR1A","CD86", "TLR2", "CCR7", "TNF","IL12A","IL23A", "CXCL10","IL1B", "S100A9", "FCGR2A", "CXCL9", "CCL5", "NFKBIA", "STAT1", "IRF1", "GBP1", "GBP5")
-# M2 = c("CD163","MRC1","CD200R1","CD80","CD209","VEGFA","TGFB1", "EGR1","SIGLEC1","MSR1","C1QC","APOE","LGALS3","SPP1","IL10")
-
-M1 = c("IRF1","FCGR1A", "CXCL10", "FCGR2A", "CXCL9", "CD86", "GBP5", "STAT1", "CD38")
-M2 = c ("MRC1","MSR1","TREM2","SIGLEC1","CD163")
-
-gene = c("LAG3","IDO1", "CD274")
-
-
-FeaturePlot(
-  object = Myeloid_cells1,
-  features = gene,
-  reduction = "umap_myeloid",
-  order= TRUE,
-  ncol = 3)
-
-VlnPlot(
-  object = Myeloid_cells1,
-  features = gene,
-  ncol = 3
-) 
-
-VlnPlot(
-  object = Myeloid_cells1,
-  features = gene,
-  ncol = 3,
-  group.by = "sample_name"
-) 
-
-DotPlot(
-  object = Myeloid_cells1,
-  features = myeloid_markers,
-  assay = "RNA"
-) +
-  RotatedAxis() +
-  labs(title = "DotPlot markers") +
-  theme(
-    axis.text.x = element_text(angle = 45, hjust = 1, size=8))
 ```
 
 
@@ -581,12 +603,6 @@ Myeloid_cells_annot@meta.data <- md
 grep("^M1$|^M2$", colnames(Myeloid_cells_annot@meta.data), value = TRUE)
 head(Myeloid_cells_annot@meta.data[, c("M1","M2")])
 
-FeaturePlot(
-  Myeloid_cells_annot,
-  features = c("M1", "M2"),
-  reduction = "umap_myeloid",
-  ncol =2, order=TRUE
-)
 
 VlnPlot(
   Myeloid_cells_annot,
@@ -596,6 +612,15 @@ VlnPlot(
   cols = c("red", "blue", "deeppink", "orange")
 )
 
+VlnPlot(
+  Myeloid_cells_annot,
+  features = c("M1", "M2"),
+  group.by = "Myeloid_subcluster",
+  pt.size = 0,
+   cols = c(
+    "0" = "#4575B4", 
+    "1" = "#D73027", 
+    "2" = "#FDAE61"   ))
 ```
 
 #slingshot
