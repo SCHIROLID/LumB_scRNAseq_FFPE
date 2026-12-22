@@ -1,0 +1,678 @@
+---
+title: "cellchat"
+output: html_document
+date: "2026-12-17"
+---
+
+#cellchat
+```{r}
+library(igraph)
+library(CellChat)
+library(Seurat)
+library(dplyr)
+library(patchwork)
+library(ggplot2)
+library(remotes)
+remotes::install_github("immunogenomics/presto")
+library(presto)
+```
+
+```{r}
+setwd("/Users/...")
+#load("epithelial4.RData")
+#load("CAF_cell.RData")
+#load("Myeloid_cells1.RData")
+```
+
+
+```{r}
+
+table(Idents(epithelial4))
+table(Idents(CAF_cell))
+table(Idents(Myeloid_cells1))
+
+epithelial4$CellChat_group <- paste0(
+  "Epi_", epithelial4$Epithelial_subcluster
+)
+
+CAF_cell$CellChat_group <- paste0(
+  "CAF_", as.character(Idents(CAF_cell))
+)
+
+Myeloid_cells1$CellChat_group <- paste0(
+  "Myeloid_", as.character(Idents(Myeloid_cells1))
+)
+
+table(epithelial4$CellChat_group)
+table(CAF_cell$CellChat_group)
+table(Myeloid_cells1$CellChat_group)
+
+epithelial4$Cell_type <- "Epithelial"
+CAF_cell$Cell_type <- "CAF"
+Myeloid_cells1$Cell_type <- "Myeloid"
+
+TME_cellchat <- merge(
+  x = epithelial4,
+  y = list(CAF_cell, Myeloid_cells1),
+  add.cell.ids = c("Epi", "CAF", "Myeloid"),
+  merge.data = TRUE
+)
+
+DefaultAssay(TME_cellchat) <- "RNA"
+
+TME_cellchat <- JoinLayers(
+  TME_cellchat,
+  assay = "RNA"
+)
+
+TME_cellchat
+
+table(TME_cellchat$CellChat_group)
+
+table(TME_cellchat$Cell_type)
+
+table(
+  TME_cellchat$CellChat_group,
+  TME_cellchat$sample_name
+)
+
+Idents(TME_cellchat) <- "CellChat_group"
+
+data.input <- GetAssayData(
+  TME_cellchat,
+  assay = "RNA",
+  layer = "data"
+)
+
+meta_cellchat <- TME_cellchat@meta.data
+
+meta_cellchat$samples <- factor(meta_cellchat$sample_name)
+
+stopifnot(
+  identical(colnames(data.input), rownames(meta_cellchat))
+)
+meta_cellchat
+#save(meta_cellchat, file= "meta_cellchat.RData")
+
+
+```
+
+```{r}
+#load("meta_cellchat.RData")
+
+cellchat <- createCellChat(
+  object = data.input,
+  meta = meta_cellchat,
+  group.by = "CellChat_group"
+)
+
+levels(cellchat@idents)
+
+table(cellchat@idents)
+
+CellChatDB <- CellChatDB.human
+
+showDatabaseCategory(CellChatDB)
+
+# ECM-Receptor intercaction
+CellChatDB.use <- subsetDB(CellChatDB)
+cellchat@DB <- CellChatDB.use
+
+
+table(cellchat@DB$interaction$annotation)
+
+cellchat <- subsetData(cellchat)
+
+cellchat <- identifyOverExpressedGenes(cellchat)
+head(cellchat@var.features[["features.info"]])
+cellchat <- identifyOverExpressedInteractions(cellchat) #Ligand-Receptor intercaction
+head(cellchat@LR$LRsig)
+
+
+cellchat <- computeCommunProb(
+  cellchat,
+  type = "triMean",
+  raw.use = TRUE,
+  population.size = FALSE
+)
+
+cellchat <- filterCommunication(
+  cellchat,
+  min.cells = 10
+)
+
+cellchat <- computeCommunProbPathway(cellchat)
+
+cellchat <- aggregateNet(cellchat)
+
+plan("sequential")
+#save(cellchat, file= "cellchat.RData")
+```
+
+```{r}
+groups <- levels(cellchat@idents)
+
+# Epithelial cells
+epi_colors <- c(
+  "Epi_0" = "#A3A500",
+  "Epi_1" = "#F8766D",
+  "Epi_2" = "#00BF7D",
+  "Epi_3" = "#00B0F6",
+  "Epi_4" = "#E76BF3"
+)
+
+# CAF cells
+caf_colors <- c(
+  "CAF_0" = "#F8766D",
+  "CAF_1" = "#00BA38",
+  "CAF_2" = "#619CFF"
+)
+
+# Myeloid cells
+myeloid_colors <- c(
+  "Myeloid_0" = "#4575B4",
+  "Myeloid_1" = "#D73027",
+  "Myeloid_2" = "#FDAE61"
+)
+
+# Combine colors
+cell_colors <- c(
+  epi_colors,
+  caf_colors,
+  myeloid_colors
+)
+
+# Reorder colors according to CellChat identities
+cell_colors <- cell_colors[groups]
+
+groupSize <- as.numeric(table(cellchat@idents))
+
+par(mfrow = c(1, 2), xpd = TRUE)
+
+# Number of interactions
+netVisual_circle(
+  cellchat@net$count,
+  vertex.weight = groupSize,
+  weight.scale = TRUE,
+  label.edge = FALSE,
+  color.use = cell_colors,
+  title.name = "Number of interactions"
+)
+
+# Interaction strength
+netVisual_circle(
+  cellchat@net$weight,
+  vertex.weight = groupSize,
+  weight.scale = TRUE,
+  label.edge = FALSE,
+  color.use = cell_colors,
+  title.name = "Interaction strength"
+)
+
+par(mfrow = c(1, 1))
+
+##files intercation
+count_matrix <- as.data.frame(cellchat@net$count)
+
+weight_matrix <- as.data.frame(cellchat@net$weight)
+
+count_df <- as.data.frame(
+  as.table(cellchat@net$count)
+)
+
+colnames(count_df) <- c(
+  "Source", "Target", "Interaction_count"
+)
+
+weight_df <- as.data.frame(
+  as.table(cellchat@net$weight)
+)
+
+colnames(weight_df) <- c(
+  "Source", "Target", "Interaction_weight"
+)
+
+interaction_summary <- count_df %>%
+  left_join(weight_df, by = c("Source", "Target")) %>%
+  filter(Interaction_count > 0) %>%
+  arrange(desc(Interaction_weight))
+
+head(interaction_summary)
+
+df_LR <- subsetCommunication(
+  cellchat,
+  slot.name = "net",
+  thresh = 0.05
+)
+
+df_LR <- df_LR %>%
+  arrange(desc(prob))
+
+head(df_LR)
+
+df_pathways <- subsetCommunication(
+  cellchat,
+  slot.name = "netP"
+)
+
+df_pathways <- df_pathways %>%
+  arrange(desc(prob))
+
+head(df_pathways)
+
+write.xlsx(
+  list(
+    Interaction_count = count_matrix,
+    Interaction_weight = weight_matrix,
+    Interaction_summary = interaction_summary,
+    Ligand_receptor = df_LR,
+    Signaling_pathways = df_pathways
+  ),
+  file = "CellChat_TME_interactions.xlsx",
+  rowNames = c(TRUE, TRUE, FALSE, FALSE, FALSE),
+  overwrite = TRUE
+)
+```
+
+```{r}
+mat_cross <- cellchat@net$weight
+
+compartment <- sub(
+  "_.*$", "", rownames(mat_cross)
+)
+
+same_compartment <- outer(
+  compartment,
+  compartment,
+  FUN = "=="
+)
+
+mat_cross[same_compartment] <- 0
+#crosstalk
+netVisual_circle(
+  mat_cross,
+  vertex.weight = groupSize,
+  weight.scale = TRUE,
+  label.edge = FALSE,
+  color.use = cell_colors,
+  title.name = "Inter-compartment communication"
+)
+```
+
+```{r}
+epi_focus <- c("Epi_0" ,"Epi_1", "Epi_2", "Epi_3", "Epi_4")
+
+caf_groups <- grep("^CAF_", groups, value = TRUE)
+
+myeloid_groups <- grep(
+  "^Myeloid_", groups, value = TRUE
+)
+
+TME_groups <- c(
+  caf_groups,
+  myeloid_groups
+)
+
+
+netVisual_circle(
+  cellchat@net$weight,
+  sources.use = epi_focus,
+  targets.use = TME_groups,
+  vertex.weight = groupSize,
+  weight.scale = TRUE,
+  color.use = cell_colors,
+  title.name = "Epithelial outgoing signaling"
+)
+
+netVisual_circle(
+  cellchat@net$weight,
+  sources.use = TME_groups,
+  targets.use = epi_focus,
+  vertex.weight = groupSize,
+  weight.scale = TRUE,
+  color.use = cell_colors,
+  title.name = "Epithelial incoming signaling"
+)
+```
+
+#Chord diagram
+
+```{r}
+
+pathways_interest <- c(
+  "TGFb", "CXCL", "CCL", "IL6",
+  "SPP1", "VEGF", "COLLAGEN",
+  "FN1", "MIF", "EGF"
+)
+
+pathways_present <- intersect(
+  pathways_interest,
+  cellchat@netP$pathways
+)
+
+pathways_present
+
+pathways_all <- c(
+  "ADGRB", "ADGRG", "AGRN", "APP", "CD46",
+  "CD99", "CDH", "CEACAM", "COLLAGEN",
+  "COMPLEMENT", "CXCL", "FN1", "GAP",
+  "GRN", "HSPG", "JAM", "LAMININ",
+  "MIF", "MK", "NOTCH", "NRXN", "OCLN",
+  "PECAM1", "PERIOSTIN", "PLAU", "SEMA3",
+  "SPP1", "THBS", "THY1"
+)
+
+for (pathway in pathways_all) {
+
+  netVisual_aggregate(
+    cellchat,
+    signaling = pathway,
+    layout = "circle",
+    color.use = cell_colors
+  )
+
+}
+
+```
+
+```{r}
+df.net <- subsetCommunication(cellchat)
+
+head(df.net)
+
+df_epi_incoming <- subsetCommunication(
+  cellchat,
+  sources.use = TME_groups,
+  targets.use = epi_focus
+)
+
+df_epi_incoming <- df_epi_incoming %>%
+  arrange(desc(prob))
+
+head(df_epi_incoming, 20)
+#incoming
+netVisual_bubble(
+  cellchat,
+  sources.use = TME_groups,
+  targets.use = epi_focus,
+  remove.isolate = TRUE,
+  angle.x = 45
+)
+#outcoming
+netVisual_bubble(
+  cellchat,
+  sources.use = epi_focus,
+  targets.use = TME_groups,
+  remove.isolate = TRUE,
+  angle.x = 45,
+  title.name = "Epithelial outgoing signaling"
+)
+
+
+df_epi_outgoing <- subsetCommunication(
+  cellchat,
+  sources.use = epi_focus,
+  targets.use = TME_groups
+)
+
+
+write.xlsx(
+  list(
+    All_interactions = df.net,
+    Epithelial_incoming = df_epi_incoming,
+    Epithelial_outgoing = df_epi_outgoing,
+    Interaction_count = as.data.frame(
+      cellchat@net$count
+    ),
+    Interaction_weight = as.data.frame(
+      cellchat@net$weight
+    )
+  ),
+  file = "CellChat_TME_interactions_epithelial.xlsx",
+  rowNames = TRUE
+)
+```
+
+```{r}
+cellchat <- netAnalysis_computeCentrality(
+  cellchat,
+  slot.name = "netP"
+)
+
+netAnalysis_signalingRole_scatter(
+  cellchat,
+  color.use = cell_colors
+)
+
+ht1 <- netAnalysis_signalingRole_heatmap(
+  cellchat,
+  pattern = "outgoing"
+)
+
+ht2 <- netAnalysis_signalingRole_heatmap(
+  cellchat,
+  pattern = "incoming"
+)
+
+ht1 + ht2
+```
+
+#intecraction CAF-Myeloid
+```{r}
+groups <- levels(cellchat@idents)
+
+caf_groups <- grep(
+  "^CAF_", groups, value = TRUE
+)
+
+myeloid_groups <- grep(
+  "^Myeloid_", groups, value = TRUE
+)
+
+caf_groups
+myeloid_groups
+
+
+p_CAF_Myeloid <- netVisual_bubble(
+  cellchat,
+  sources.use = caf_groups,
+  targets.use = myeloid_groups,
+  remove.isolate = TRUE,
+  angle.x = 45,
+  title.name = "CAF to Myeloid signaling"
+)
+
+p_CAF_Myeloid
+
+
+p_Myeloid_CAF <- netVisual_bubble(
+  cellchat,
+  sources.use = myeloid_groups,
+  targets.use = caf_groups,
+  remove.isolate = TRUE,
+  angle.x = 45,
+  title.name = "Myeloid to CAF signaling"
+)
+
+p_Myeloid_CAF
+```
+
+```{r}
+groups_focus <- c(caf_groups, myeloid_groups)
+
+mat_CAF_Myeloid <- cellchat@net$weight[
+  groups_focus,
+  groups_focus
+]
+
+mat_CAF_Myeloid[caf_groups, caf_groups] <- 0
+
+mat_CAF_Myeloid[myeloid_groups, myeloid_groups] <- 0
+
+netVisual_circle(
+  mat_CAF_Myeloid,
+  vertex.weight = as.numeric(
+    table(cellchat@idents)[groups_focus]
+  ),
+  weight.scale = TRUE,
+  label.edge = FALSE,
+  color.use = cell_colors[groups_focus],
+  title.name = "CAF-Myeloid interaction strength"
+)
+```
+
+```{r}
+
+# CAF -> Myeloid
+df_CAF_Myeloid <- subsetCommunication(
+  cellchat,
+  sources.use = caf_groups,
+  targets.use = myeloid_groups,
+  thresh = 0.05
+) %>%
+  arrange(desc(prob))
+
+# Myeloid -> CAF
+df_Myeloid_CAF <- subsetCommunication(
+  cellchat,
+  sources.use = myeloid_groups,
+  targets.use = caf_groups,
+  thresh = 0.05
+) %>%
+  arrange(desc(prob))
+
+df_CAF_Myeloid_all <- bind_rows(
+  df_CAF_Myeloid,
+  df_Myeloid_CAF
+)
+
+write.xlsx(
+  list(
+    CAF_to_Myeloid = df_CAF_Myeloid,
+    Myeloid_to_CAF = df_Myeloid_CAF,
+    All_interactions = df_CAF_Myeloid_all
+  ),
+  file = "CellChat_CAF_Myeloid_interactions.xlsx",
+  overwrite = TRUE
+)
+```
+
+```{r}
+pathways_CAF_Myeloid <- df_CAF_Myeloid_all %>%
+  group_by(pathway_name, annotation) %>%
+  summarise(
+    Interaction_count = n(),
+    Unique_LR_pairs = n_distinct(interaction_name),
+    Interaction_strength = sum(prob),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(Interaction_strength))
+
+pathways_CAF_Myeloid
+
+ggplot(
+  pathways_CAF_Myeloid,
+  aes(
+    x = reorder(pathway_name, Interaction_strength),
+    y = Interaction_strength,
+    fill = annotation
+  )
+) +
+  geom_col() +
+  coord_flip() +
+  scale_fill_manual(
+    values = c(
+      "ECM-Receptor" = "#00BF7D",
+      "Secreted Signaling" = "#4575B4",
+      "Cell-Cell Contact" = "#FDAE61"
+    )
+  ) +
+  theme_classic() +
+  labs(
+    x = NULL,
+    y = "Interaction strength",
+    fill = "Signaling category",
+    title = "CAF-Myeloid communication pathways"
+  )
+```
+
+#cd44
+```{r}
+library(dplyr)
+
+df_CD44 <- subsetCommunication(
+  cellchat,
+  thresh = 0.05
+) %>%
+  filter(receptor == "CD44") %>%
+  arrange(desc(prob))
+
+df_CD44
+unique(df_CD44$pathway_name)
+
+df_CD44 %>%
+  distinct(ligand, receptor, pathway_name)
+
+
+groups <- levels(cellchat@idents)
+
+df_CD44$source <- factor(
+  df_CD44$source,
+  levels = groups
+)
+
+df_CD44$target <- factor(
+  df_CD44$target,
+  levels = groups
+)
+
+mat_CD44_weight <- as.matrix(
+  xtabs(prob ~ source + target, data = df_CD44)
+)
+
+write.xlsx(
+  df_CD44,
+  file = "CellChat_CD44_interactions.xlsx",
+  rowNames = FALSE,
+  overwrite = TRUE
+)
+
+netVisual_circle(
+  mat_CD44_weight,
+  vertex.weight = groupSize,
+  weight.scale = TRUE,
+  label.edge = FALSE,
+  color.use = cell_colors[groups],
+  title.name = "CD44-mediated interaction strength"
+)
+
+mat_CD44_count <- as.matrix(
+  xtabs(~ source + target, data = df_CD44)
+)
+
+netVisual_circle(
+  mat_CD44_count,
+  vertex.weight = groupSize,
+  weight.scale = TRUE,
+  label.edge = TRUE,
+  color.use = cell_colors[groups],
+  title.name = "CD44-mediated interaction count"
+)
+
+pairLR_CD44 <- df_CD44 %>%
+  distinct(interaction_name) %>%
+  as.data.frame()
+
+summary_CD44 <- df_CD44 %>%
+  group_by(pathway_name) %>%
+  summarise(
+    Interaction_count = n(),
+    Unique_LR_pairs = n_distinct(interaction_name),
+    Interaction_strength = sum(prob),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(Interaction_strength))
+
+summary_CD44
+```
+
